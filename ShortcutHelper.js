@@ -4,10 +4,12 @@
 var BLOCK_START = "-- who-let-the-dock-bar:start"
 var BLOCK_END = "-- who-let-the-dock-bar:end"
 
+var DEFAULT_SHORTCUT = "SUPER + SHIFT + SPACE"
+
 var PRESETS = [
-  "SUPER + ALT + SPACE",
-  "SUPER + SHIFT + B",
   "SUPER + SHIFT + SPACE",
+  "SUPER + SHIFT + B",
+  "SUPER + ALT + SPACE",
   "SUPER + B"
 ]
 
@@ -19,7 +21,7 @@ var ALLOWED_MODS = {
   SHIFT: true
 }
 
-// Validate and normalize a Hyprland key combination like "SUPER + ALT + SPACE".
+// Validate and normalize a Hyprland key combination like "SUPER + SHIFT + SPACE".
 // Strictly allowlists ASCII alphanumerics, underscores, plus, and spaces so the
 // output is always safe as a Lua string literal and never accepts quotes or code.
 function sanitizeCombo(raw) {
@@ -52,8 +54,11 @@ function detectToggleBinding(luaText) {
   for (var i = 0; i < lines.length; i++) {
     var line = lines[i].trim()
     if (!line || line.indexOf("--") === 0) continue
-    if (line.indexOf("omarchy toggle bar") === -1 && line.indexOf("omarchy-toggle-bar") === -1) continue
-    var match = line.match(/o\.(?:bind|rebind)\(\s*"([^"]+)"/)
+    var isToggleBar = line.indexOf("omarchy toggle bar") !== -1
+      || line.indexOf("omarchy-toggle-bar") !== -1
+      || /o\.bind_toggle\([^)]*,\s*"bar"\s*\)/.test(line)
+    if (!isToggleBar) continue
+    var match = line.match(/o\.(?:bind|rebind|bind_toggle)\(\s*"([^"]+)"/)
     if (match && match[1]) {
       var clean = sanitizeCombo(match[1])
       if (clean) found = clean

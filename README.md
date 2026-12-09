@@ -20,7 +20,7 @@ A floating pill status bar for **Omarchy 4.5 / 4.6+** with a merged app dock, sm
 - **Three Show / Hide Modes + Slide Animation:**
   - **Shortcut Toggle:** Manually show/hide with your keyboard shortcut.
   - **Hover + Timer:** Keep the bar hidden until your pointer touches the screen edge, then auto-hide after a configurable delay (`0.5–15s`) once the pointer leaves.
-  - **Shortcut + Timer (No Hover):** Summon the bar only with your shortcut (no hover reveal), then auto-hide cleanly after the timer ends.
+  - **Shortcut + Timer (No Hover):** Summon the bar only with your shortcut (never reveals on hover); stays visible while you hover or interact with it, then auto-hides cleanly once the pointer leaves and the timer ends.
   - Smoothly slides the bar down/up (or left/right on vertical bars) with optional opacity fade, respecting `omarchy toggle animations`.
 - **Show / Hide Shortcut Setup:** Detects your current `omarchy toggle bar` shortcut in `~/.config/hypr/bindings.lua` and lets you pick a preset, click **Record**, or type a custom combo and apply it live.
 - **Horizontal & Vertical Support:** Works on top, bottom, left, and right bar edges across multi-monitor setups.
@@ -81,12 +81,12 @@ Open the live Settings panel in any of three ways:
 
 ### Show / Hide Shortcut
 
-Open the Settings panel, scroll to **Show / Hide Shortcut**, pick a preset (such as `SUPER + ALT + SPACE` or `SUPER + SHIFT + B`) or enter your own combo, and click **Apply Shortcut**. This writes a clean managed block to `~/.config/hypr/bindings.lua` and reloads Hyprland:
+The default shortcut is `SUPER + SHIFT + SPACE` (Omarchy's built-in toggle-bar binding). To customize it, open the Settings panel, scroll to **Show / Hide Shortcut**, pick a preset (such as `SUPER + SHIFT + SPACE` or `SUPER + SHIFT + B`) or enter your own combo, and click **Apply Shortcut**. This writes a clean managed block to `~/.config/hypr/bindings.lua` and reloads Hyprland:
 
 ```lua
 -- who-let-the-dock-bar:start
-hl.unbind("SUPER + ALT + SPACE")
-o.bind("SUPER + ALT + SPACE", "Toggle Bar", "omarchy toggle bar")
+hl.unbind("SUPER + SHIFT + SPACE")
+o.bind("SUPER + SHIFT + SPACE", "Toggle Bar", "omarchy toggle bar")
 -- who-let-the-dock-bar:end
 ```
 

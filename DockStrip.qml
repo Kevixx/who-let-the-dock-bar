@@ -69,7 +69,7 @@ Item {
   readonly property real appsViewportExtent: Math.min(appsContentExtent, maxAppsExtent)
   readonly property real maxScroll: Math.max(0, appsContentExtent - appsViewportExtent)
   readonly property bool scrollable: maxScroll > 1
-  readonly property bool dockHovered: dockHoverHandler.hovered || scrollbarMouse.containsMouse || root.scrollbarDragging
+  readonly property bool dockHovered: dockHoverHandler.hovered || root.scrollbarDragging
   readonly property bool busy: root.dragging || root.scrollbarDragging
 
   readonly property real alongExtent: hasApps ? (root.appsButtonExtent + root.appsViewportExtent) : 0

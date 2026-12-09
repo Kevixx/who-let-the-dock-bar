@@ -138,7 +138,7 @@ Item {
       root.bindingsContent = content
       const detected = ShortcutHelper.detectToggleBinding(content)
       root.detectedShortcut = detected
-      if (!root.shortcutDraft) root.shortcutDraft = detected || ShortcutHelper.PRESETS[0]
+      if (!root.shortcutDraft) root.shortcutDraft = detected || ShortcutHelper.DEFAULT_SHORTCUT
       if (root.pendingApplyCombo.length > 0) {
         const combo = root.pendingApplyCombo
         root.pendingApplyCombo = ""
@@ -151,7 +151,7 @@ Item {
       root.bindingsContent = ""
       if (isMissing) {
         root.detectedShortcut = ""
-        if (!root.shortcutDraft) root.shortcutDraft = ShortcutHelper.PRESETS[0]
+        if (!root.shortcutDraft) root.shortcutDraft = ShortcutHelper.DEFAULT_SHORTCUT
         if (root.pendingApplyCombo.length > 0) {
           const combo = root.pendingApplyCombo
           root.pendingApplyCombo = ""
@@ -836,9 +836,9 @@ Item {
                 color: Util.alpha(Commons.Color.popups.text, 0.72)
               }
               PlainText {
-                text: root.detectedShortcut || strings.t("shortcutNone")
-                font.bold: root.detectedShortcut.length > 0
-                color: root.detectedShortcut.length > 0 ? Commons.Color.accent : Util.alpha(Commons.Color.popups.text, 0.55)
+                text: root.detectedShortcut || strings.t("shortcutDefault")
+                font.bold: true
+                color: Commons.Color.accent
                 Layout.fillWidth: true
                 elide: Text.ElideRight
               }

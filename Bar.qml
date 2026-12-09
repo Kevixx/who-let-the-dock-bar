@@ -496,7 +496,10 @@ Item {
     pluginBarApis = next
   }
 
-  onActivePopoutChanged: schedulePluginBarApiSync()
+  onActivePopoutChanged: {
+    schedulePluginBarApiSync()
+    syncTimedHideTimer()
+  }
   onClickTargetsChanged: schedulePluginBarApiSync()
   onLayoutConfigChanged: schedulePluginBarApiSync()
   // A layout written from elsewhere that moves widgets about mid-drag leaves
@@ -1224,7 +1227,10 @@ Item {
     return source ? Util.fileUrl(source) : ""
   }
 
-  Component.onCompleted: applyBarConfig()
+  Component.onCompleted: {
+    applyBarConfig()
+    syncTimedHideTimer()
+  }
 
   function run(command) {
     if (!command) return
@@ -2083,6 +2089,42 @@ Item {
   }
 
   onDockEnabledChanged: if (!dockEnabled) root.endExternalDrag()
+  onAutoHideDelayMsChanged: if (root.timedHideShouldRun) globalTimedHideTimer.restart()
+
+  // Global auto-hide coordinator for "Shortcut + Timer" mode. Because
+  // `omarchy toggle bar on` hides every monitor's bar together, the timer
+  // pauses whenever ANY monitor's bar is hovered or active, and starts a
+  // fresh countdown the moment the pointer leaves.
+  readonly property bool timedHideShouldRun: {
+    if (!root.timedToggleMode || root.barHidden || barAppGrid.opened || root.activePopout !== null) return false
+    var list = panels.instances
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].interactionBusy) return false
+    }
+    return true
+  }
+
+  onTimedHideShouldRunChanged: syncTimedHideTimer()
+
+  function syncTimedHideTimer() {
+    if (!root.timedHideShouldRun) {
+      globalTimedHideTimer.stop()
+    } else if (!globalTimedHideTimer.running) {
+      globalTimedHideTimer.restart()
+    }
+  }
+
+  Timer {
+    id: globalTimedHideTimer
+    interval: root.autoHideDelayMs
+    repeat: false
+    onTriggered: {
+      if (root.timedHideShouldRun) {
+        // Persist bar-off so the next shortcut press reveals on the first press.
+        Util.execArgv(["omarchy", "toggle", "bar", "on"])
+      }
+    }
+  }
 
   BarAppGrid {
     id: barAppGrid
@@ -2211,7 +2253,7 @@ Item {
     readonly property bool dragActive: (root.barDragSource !== null && root.sameWindow(root.barDragWindow, barWindow)) ||
       (root.barMoveActive && root.sameWindow(root.barMoveWindow, barWindow)) ||
       dockDragging
-    readonly property bool interactionBusy: dragActive || externalDragHover || barAppGrid.opened || root.activePopout !== null || barStripHover.hovered || edgeHotzoneHover.hovered
+    readonly property bool interactionBusy: dragActive || externalDragHover || barAppGrid.opened || root.activePopout !== null || barStripHover.hovered || (hoverSensorArmed && edgeHotzoneHover.hovered)
 
     // Hover-reveal state (used when visibilityMode === "hover").
     property bool hoverRevealed: false
@@ -2288,23 +2330,15 @@ Item {
 
     function syncAutoHideTimers() {
       if (root.hoverRevealMode) {
-        timedHideTimer.stop()
         if (root.barHidden || !barWindow.hoverRevealed || barWindow.interactionBusy) {
           hoverHideTimer.stop()
         } else {
           hoverHideTimer.restart()
         }
-      } else if (root.timedToggleMode) {
-        hoverHideTimer.stop()
-        if (root.barHidden || barWindow.interactionBusy) {
-          timedHideTimer.stop()
-        } else {
-          timedHideTimer.restart()
-        }
       } else {
         hoverHideTimer.stop()
-        timedHideTimer.stop()
       }
+      root.syncTimedHideTimer()
     }
 
     Timer {
@@ -2318,20 +2352,9 @@ Item {
       }
     }
 
-    Timer {
-      id: timedHideTimer
-      interval: root.autoHideDelayMs
-      repeat: false
-      onTriggered: {
-        if (root.timedToggleMode && !root.barHidden && !barWindow.interactionBusy) {
-          // Persist bar-off so the next shortcut press reveals on the first press.
-          Util.execArgv(["omarchy", "toggle", "bar", "on"])
-        }
-      }
-    }
-
     onInteractionBusyChanged: syncAutoHideTimers()
     onHoverRevealedChanged: syncAutoHideTimers()
+    Component.onDestruction: root.syncTimedHideTimer()
 
     // Smooth show/hide progress: 0 = visible on screen, 1 = slid off edge.
     property real hideProgress: barWindow.barSurfaceHidden ? 1 : 0
