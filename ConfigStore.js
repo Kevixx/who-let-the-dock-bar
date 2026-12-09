@@ -1,0 +1,127 @@
+// Pure configuration schema, validation, and serialization for Who Let The Dock Bar.
+// Stored at ~/.config/omarchy/who-let-the-dock-bar.json and watched live by both
+// Bar.qml and SettingsPanel.qml.
+
+var PLUGIN_ID = "io.github.kevixx.who-let-the-dock-bar"
+var CONFIG_FILENAME = "who-let-the-dock-bar.json"
+
+var LENGTH_MODES = ["auto", "fixed", "full"]
+var CORNER_MODES = ["pill", "custom", "sharp"]
+var DOCK_SECTIONS = ["left", "centerBegin", "centerEnd", "right"]
+var VISIBILITY_MODES = ["manual", "hover", "timed"]
+
+function defaults() {
+  return {
+    version: 1,
+    visibilityMode: "manual",
+    autoHideDelay: 2.0,
+    height: 34,
+    lengthMode: "auto",
+    lengthPercent: 85,
+    offset: 4,
+    cornerMode: "pill",
+    cornerRadius: 12,
+    sectionGap: 10,
+    endPadding: 8,
+    reserveSpace: false,
+    showSettingsButton: true,
+    slideAnimation: true,
+    slideDuration: 200,
+    fadeOnHide: true,
+    dockEnabled: true,
+    dockSection: "left",
+    dockIconScale: 0.62,
+    dockShowRunning: true,
+    dockShowDivider: true,
+    syncStandaloneDock: true
+  }
+}
+
+function clampNumber(value, min, max, fallback) {
+  var num = Number(value)
+  if (!isFinite(num)) return fallback
+  if (num < min) return min
+  if (num > max) return max
+  return num
+}
+
+function clampInt(value, min, max, fallback) {
+  return Math.round(clampNumber(value, min, max, fallback))
+}
+
+function pickEnum(value, allowed, fallback) {
+  var s = String(value || "")
+  return allowed.indexOf(s) !== -1 ? s : fallback
+}
+
+function normalize(raw) {
+  var base = defaults()
+  if (!raw || typeof raw !== "object") return base
+  return {
+    version: 1,
+    visibilityMode: pickEnum(raw.visibilityMode, VISIBILITY_MODES, base.visibilityMode),
+    autoHideDelay: Math.round(clampNumber(raw.autoHideDelay, 0.5, 15.0, base.autoHideDelay) * 2) / 2,
+    height: clampInt(raw.height, 24, 56, base.height),
+    lengthMode: pickEnum(raw.lengthMode, LENGTH_MODES, base.lengthMode),
+    lengthPercent: clampInt(raw.lengthPercent, 35, 100, base.lengthPercent),
+    offset: clampInt(raw.offset, 0, 32, base.offset),
+    cornerMode: pickEnum(raw.cornerMode, CORNER_MODES, base.cornerMode),
+    cornerRadius: clampInt(raw.cornerRadius, 0, 28, base.cornerRadius),
+    sectionGap: clampInt(raw.sectionGap, 4, 32, base.sectionGap),
+    endPadding: clampInt(raw.endPadding, 4, 24, base.endPadding),
+    reserveSpace: raw.reserveSpace !== undefined ? !!raw.reserveSpace : base.reserveSpace,
+    showSettingsButton: raw.showSettingsButton !== undefined ? !!raw.showSettingsButton : base.showSettingsButton,
+    slideAnimation: raw.slideAnimation !== undefined ? !!raw.slideAnimation : base.slideAnimation,
+    slideDuration: clampInt(raw.slideDuration, 80, 300, base.slideDuration),
+    fadeOnHide: raw.fadeOnHide !== undefined ? !!raw.fadeOnHide : base.fadeOnHide,
+    dockEnabled: raw.dockEnabled !== undefined ? !!raw.dockEnabled : base.dockEnabled,
+    dockSection: pickEnum(raw.dockSection, DOCK_SECTIONS, base.dockSection),
+    dockIconScale: Math.round(clampNumber(raw.dockIconScale, 0.50, 0.82, base.dockIconScale) * 100) / 100,
+    dockShowRunning: raw.dockShowRunning !== undefined ? !!raw.dockShowRunning : base.dockShowRunning,
+    dockShowDivider: raw.dockShowDivider !== undefined ? !!raw.dockShowDivider : base.dockShowDivider,
+    syncStandaloneDock: raw.syncStandaloneDock !== undefined ? !!raw.syncStandaloneDock : base.syncStandaloneDock
+  }
+}
+
+function parseJson(text) {
+  var source = String(text || "").trim()
+  if (!source || source.length > 65536) return defaults()
+  try {
+    return normalize(JSON.parse(source))
+  } catch (e) {
+    return defaults()
+  }
+}
+
+function serialize(cfg) {
+  return JSON.stringify(normalize(cfg), null, 2) + "\n"
+}
+
+function withPatch(cfg, patch) {
+  var merged = normalize(cfg)
+  if (patch && typeof patch === "object") {
+    for (var key in patch) merged[key] = patch[key]
+  }
+  return normalize(merged)
+}
+
+function resolveRadius(cfg, barThickness, scaledCustomRadius) {
+  var mode = cfg ? cfg.cornerMode : "pill"
+  if (mode === "sharp") return 0
+  var maxRadius = Math.round(barThickness / 2)
+  if (mode === "custom") return Math.max(0, Math.min(maxRadius, Math.round(scaledCustomRadius)))
+  return maxRadius
+}
+
+function resolvePillLength(cfg, contentExtent, maxPillLength, minThickness) {
+  var mode = cfg ? cfg.lengthMode : "auto"
+  var content = Math.max(minThickness, Math.ceil(Number(contentExtent) || 0))
+  var limit = Math.max(minThickness, Math.floor(Number(maxPillLength) || minThickness))
+  if (mode === "full") return limit
+  if (mode === "fixed") {
+    var pct = clampInt(cfg ? cfg.lengthPercent : 85, 35, 100, 85)
+    var target = Math.round(limit * pct / 100)
+    return Math.min(limit, Math.max(content, target))
+  }
+  return Math.min(limit, content)
+}

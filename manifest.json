@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.kevixx.who-let-the-dock-bar",
+  "name": "Who Let The Dock Bar",
+  "version": "1.0.0",
+  "author": "kevixx",
+  "description": "Floating pill status bar with a built-in merged app dock, smooth show/hide slide animations, live visual customization, and shortcut setup",
+  "kinds": [
+    "bar",
+    "panel"
+  ],
+  "entryPoints": {
+    "bar": "Bar.qml",
+    "panel": "SettingsPanel.qml"
+  }
+}

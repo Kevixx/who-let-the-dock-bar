@@ -1,0 +1,838 @@
+import QtQuick
+import QtQuick.Layouts
+import Quickshell
+import Quickshell.Io
+import Quickshell.Wayland
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+import "ConfigStore.js" as ConfigStore
+import "ShortcutHelper.js" as ShortcutHelper
+
+// Live customization panel for Who Let The Dock Bar.
+// Summoned via:
+//   - Clicking the tune icon in the bar
+//   - Right-clicking empty bar space
+//   - IPC: omarchy-shell shell toggle io.github.kevixx.who-let-the-dock-bar
+Item {
+  id: root
+
+  property string omarchyPath: Quickshell.env("OMARCHY_PATH")
+  property var shell: null
+  property var manifest: null
+
+  property bool opened: false
+  property var cfg: ConfigStore.defaults()
+  property string detectedShortcut: ""
+  property string shortcutDraft: ""
+  property string shortcutStatus: ""
+  property bool shortcutStatusError: false
+  property bool previewingHide: false
+  property bool recordingShortcut: false
+
+  readonly property string home: Quickshell.env("HOME")
+  readonly property string configPath: home + "/.config/omarchy/" + ConfigStore.CONFIG_FILENAME
+  readonly property string bindingsPath: home + "/.config/hypr/bindings.lua"
+  readonly property string barPosition: root.shell && root.shell.bar ? String(root.shell.bar.position || "bottom") : "bottom"
+
+  Commons.Translations {
+    id: strings
+    directory: Qt.resolvedUrl("i18n")
+  }
+
+  FileView {
+    id: configFile
+    path: root.configPath
+    watchChanges: true
+    atomicWrites: true
+    printErrors: false
+    onLoaded: root.cfg = ConfigStore.parseJson(text())
+    onLoadFailed: root.cfg = ConfigStore.defaults()
+    onFileChanged: reload()
+  }
+
+  FileView {
+    id: bindingsFile
+    path: root.bindingsPath
+    watchChanges: true
+    atomicWrites: true
+    printErrors: false
+    onLoaded: {
+      const detected = ShortcutHelper.detectToggleBinding(text())
+      root.detectedShortcut = detected
+      if (!root.shortcutDraft) root.shortcutDraft = detected || ShortcutHelper.PRESETS[0]
+    }
+    onLoadFailed: {
+      root.detectedShortcut = ""
+      if (!root.shortcutDraft) root.shortcutDraft = ShortcutHelper.PRESETS[0]
+    }
+    onFileChanged: reload()
+  }
+
+  function patchConfig(patch) {
+    const next = ConfigStore.withPatch(root.cfg, patch)
+    root.cfg = next
+    configFile.setText(ConfigStore.serialize(next))
+  }
+
+  function setDockIntegration(enabled) {
+    const nextEnabled = !!enabled
+    root.patchConfig({ dockEnabled: nextEnabled })
+    if (root.cfg.syncStandaloneDock) {
+      Util.execArgv(["omarchy", "dock", "visibility", nextEnabled ? "off" : "first-app"])
+    }
+  }
+
+  function resetDefaults() {
+    const next = ConfigStore.defaults()
+    root.cfg = next
+    configFile.setText(ConfigStore.serialize(next))
+  }
+
+  function setVisibilityMode(mode) {
+    root.patchConfig({ visibilityMode: mode })
+    // Ensure bar-off is cleared when entering manual or hover mode so the bar
+    // or edge hover sensor becomes active right away.
+    if (mode === "manual" || mode === "hover") {
+      Util.execArgv(["omarchy", "toggle", "bar", "off"])
+    }
+  }
+
+  function keyNameFromEvent(event) {
+    const k = event.key
+    if (k === Qt.Key_Super_L || k === Qt.Key_Super_R || k === Qt.Key_Meta
+        || k === Qt.Key_Control || k === Qt.Key_Shift || k === Qt.Key_Alt || k === Qt.Key_AltGr) {
+      return ""
+    }
+    if (k === Qt.Key_Space) return "SPACE"
+    if (k === Qt.Key_Tab) return "TAB"
+    if (k === Qt.Key_Return || k === Qt.Key_Enter) return "RETURN"
+    if (k === Qt.Key_Backspace) return "BACKSPACE"
+    if (k === Qt.Key_QuoteLeft || k === Qt.Key_AsciiTilde) return "GRAVE"
+    if (k >= Qt.Key_F1 && k <= Qt.Key_F12) return "F" + String(k - Qt.Key_F1 + 1)
+    if (k >= Qt.Key_A && k <= Qt.Key_Z) return String.fromCharCode(k)
+    if (k >= Qt.Key_0 && k <= Qt.Key_9) return String.fromCharCode(k)
+    return ""
+  }
+
+  function captureShortcutEvent(event) {
+    if (!root.recordingShortcut) return false
+    if (event.key === Qt.Key_Escape) {
+      root.recordingShortcut = false
+      event.accepted = true
+      return true
+    }
+    const keyName = root.keyNameFromEvent(event)
+    if (!keyName) {
+      event.accepted = true
+      return true
+    }
+    const parts = []
+    if (event.modifiers & Qt.MetaModifier) parts.push("SUPER")
+    if (event.modifiers & Qt.ControlModifier) parts.push("CTRL")
+    if (event.modifiers & Qt.AltModifier) parts.push("ALT")
+    if (event.modifiers & Qt.ShiftModifier) parts.push("SHIFT")
+    parts.push(keyName)
+    const combo = ShortcutHelper.sanitizeCombo(parts.join(" + "))
+    root.recordingShortcut = false
+    if (combo) {
+      root.shortcutDraft = combo
+      root.shortcutStatus = ""
+      root.shortcutStatusError = false
+    } else {
+      root.shortcutStatusError = true
+      root.shortcutStatus = strings.t("shortcutInvalid")
+    }
+    event.accepted = true
+    return true
+  }
+
+  function applyShortcut(rawCombo) {
+    const clean = ShortcutHelper.sanitizeCombo(rawCombo)
+    if (!clean) {
+      root.shortcutStatusError = true
+      root.shortcutStatus = strings.t("shortcutInvalid")
+      return
+    }
+    const existing = String(bindingsFile.text() || "")
+    const updated = ShortcutHelper.applyToggleBinding(existing, clean)
+    if (!updated) {
+      root.shortcutStatusError = true
+      root.shortcutStatus = strings.t("shortcutInvalid")
+      return
+    }
+    bindingsFile.setText(updated)
+    root.detectedShortcut = clean
+    root.shortcutDraft = clean
+    root.shortcutStatusError = false
+    root.shortcutStatus = strings.t("shortcutApplied")
+    Util.execArgv(["hyprctl", "reload"])
+  }
+
+  function previewAnimation() {
+    if (root.previewingHide) return
+    root.previewingHide = true
+    Util.execArgv(["omarchy", "toggle", "bar"])
+    previewRestoreTimer.restart()
+  }
+
+  Timer {
+    id: previewRestoreTimer
+    interval: Math.max(450, Number(root.cfg.slideDuration || 200) + 420)
+    repeat: false
+    onTriggered: {
+      Util.execArgv(["omarchy", "toggle", "bar"])
+      root.previewingHide = false
+    }
+  }
+
+  function open(payloadJson) {
+    configFile.reload()
+    bindingsFile.reload()
+    root.shortcutStatus = ""
+    root.shortcutStatusError = false
+    root.opened = true
+    Qt.callLater(function() {
+      if (root.opened) keyScope.forceActiveFocus()
+    })
+  }
+
+  function close() {
+    root.opened = false
+    root.recordingShortcut = false
+    root.shortcutStatus = ""
+  }
+
+  function dismiss() {
+    if (root.shell && typeof root.shell.hide === "function")
+      root.shell.hide((root.manifest && root.manifest.id) || ConfigStore.PLUGIN_ID)
+    else
+      close()
+  }
+
+  component PlainText: Text {
+    textFormat: Text.PlainText
+    color: Commons.Color.popups.text
+    font.family: Style.font.family
+    font.pixelSize: Style.font.body
+  }
+
+  component SliderRow: ColumnLayout {
+    id: sliderRow
+    required property string label
+    required property string valueText
+    required property real value
+    required property real minimum
+    required property real maximum
+    property real step: 1
+    property bool integer: true
+    signal valueEdited(real nextValue)
+
+    Layout.fillWidth: true
+    spacing: Style.space(2)
+
+    RowLayout {
+      Layout.fillWidth: true
+      PlainText {
+        text: sliderRow.label
+        Layout.fillWidth: true
+      }
+      PlainText {
+        text: sliderRow.valueText
+        color: Util.alpha(Commons.Color.popups.text, 0.72)
+        font.pixelSize: Style.font.caption
+      }
+    }
+
+    PanelSlider {
+      Layout.fillWidth: true
+      value: sliderRow.value
+      minimum: sliderRow.minimum
+      maximum: sliderRow.maximum
+      step: sliderRow.step
+      integer: sliderRow.integer
+      fillColor: Commons.Color.accent
+      knobColor: Commons.Color.popups.text
+      trackColor: Util.alpha(Commons.Color.popups.text, 0.16)
+      onMoved: function(v) { sliderRow.valueEdited(v) }
+      onReleased: function(v) { sliderRow.valueEdited(v) }
+    }
+  }
+
+  component ToggleRow: RowLayout {
+    id: toggleRow
+    required property string label
+    property string hint: ""
+    required property bool checked
+    signal toggled()
+
+    Layout.fillWidth: true
+    spacing: Style.space(10)
+
+    ColumnLayout {
+      Layout.fillWidth: true
+      spacing: Style.space(2)
+
+      PlainText {
+        text: toggleRow.label
+        Layout.fillWidth: true
+        wrapMode: Text.WordWrap
+      }
+      PlainText {
+        visible: toggleRow.hint.length > 0
+        text: toggleRow.hint
+        color: Util.alpha(Commons.Color.popups.text, 0.58)
+        font.pixelSize: Style.font.caption
+        Layout.fillWidth: true
+        wrapMode: Text.WordWrap
+      }
+    }
+
+    ToggleSwitch {
+      checked: toggleRow.checked
+      foreground: Commons.Color.popups.text
+      accent: Commons.Color.accent
+      onToggled: toggleRow.toggled()
+    }
+  }
+
+  OverlayWindow {
+    id: overlay
+    shown: root.opened
+    WlrLayershell.namespace: "omarchy-keyboard-panel"
+    shownLayer: WlrLayer.Overlay
+    shownKeyboardFocus: WlrKeyboardFocus.Exclusive
+
+    // Transparent scrim click dismisses the settings card.
+    MouseArea {
+      anchors.fill: parent
+      onClicked: root.dismiss()
+    }
+
+    Item {
+      id: keyScope
+      anchors.fill: parent
+      focus: root.opened
+      Keys.onPressed: function(event) {
+        if (root.recordingShortcut) {
+          root.captureShortcutEvent(event)
+          return
+        }
+        if (event.key === Qt.Key_Escape) {
+          root.dismiss()
+          event.accepted = true
+        }
+      }
+
+      readonly property real cardWidth: Math.min(Style.space(460), Math.max(Style.space(320), parent.width - Style.space(48)))
+      readonly property real maxCardHeight: Math.min(Style.space(660), Math.max(Style.space(320), parent.height - Style.space(110)))
+
+      BorderSurface {
+        id: card
+        width: keyScope.cardWidth
+        height: Math.min(keyScope.maxCardHeight, contentCol.implicitHeight + headerBar.height + Style.space(38))
+        x: Math.round((parent.width - width) / 2)
+        // Offset slightly away from the bar edge so the user can watch the
+        // live bar morph while dragging sliders.
+        y: Math.round(
+          root.barPosition === "bottom"
+            ? Math.max(Style.space(24), (parent.height - height) / 2 - Style.space(28))
+            : (root.barPosition === "top"
+              ? Math.min(parent.height - height - Style.space(24), (parent.height - height) / 2 + Style.space(28))
+              : (parent.height - height) / 2)
+        )
+        radius: Style.cornerRadius > 0 ? Style.cornerRadius : Style.space(8)
+        color: Commons.Color.popups.background
+        borderSpec: Border.surfaceSpec("panel", "border", Commons.Color.popups.border, 1)
+
+        opacity: overlay.contentRevealed && root.opened ? 1 : 0
+        scale: overlay.contentRevealed && root.opened ? 1 : 0.96
+
+        Behavior on opacity {
+          NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic }
+        }
+        Behavior on scale {
+          NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+        }
+
+        // Prevent clicks inside the card from closing the scrim.
+        MouseArea {
+          anchors.fill: parent
+          acceptedButtons: Qt.AllButtons
+          onClicked: {}
+        }
+
+        // --- Header ---
+        Item {
+          id: headerBar
+          anchors.top: parent.top
+          anchors.left: parent.left
+          anchors.right: parent.right
+          height: Style.space(58)
+
+          RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: Style.space(18)
+            anchors.rightMargin: Style.space(14)
+            spacing: Style.space(8)
+
+            ColumnLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(2)
+
+              PlainText {
+                text: strings.t("title")
+                font.pixelSize: Style.font.subtitle
+                font.bold: true
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+              }
+              PlainText {
+                text: strings.t("subtitle")
+                font.pixelSize: Style.font.caption
+                color: Util.alpha(Commons.Color.popups.text, 0.62)
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+              }
+            }
+
+            Button {
+              text: strings.t("resetDefaults")
+              bordered: true
+              foreground: Commons.Color.popups.text
+              accent: Commons.Color.accent
+              onClicked: root.resetDefaults()
+            }
+
+            Button {
+              text: "×"
+              tooltipText: strings.t("close")
+              bordered: true
+              foreground: Commons.Color.popups.text
+              accent: Commons.Color.accent
+              onClicked: root.dismiss()
+            }
+          }
+
+          PanelSeparator {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+          }
+        }
+
+        // --- Scrollable body ---
+        Flickable {
+          id: bodyScroll
+          anchors.top: headerBar.bottom
+          anchors.bottom: parent.bottom
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.topMargin: Style.space(10)
+          anchors.bottomMargin: Style.space(14)
+          anchors.leftMargin: Style.space(18)
+          anchors.rightMargin: Style.space(18)
+          contentWidth: width
+          contentHeight: contentCol.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+
+          ColumnLayout {
+            id: contentCol
+            width: bodyScroll.width
+            spacing: Style.space(12)
+
+            // === Quick Dock Integration Action ===
+            RowLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(8)
+
+              Button {
+                Layout.fillWidth: true
+                iconText: "\u{F10A9}"
+                text: root.cfg.dockEnabled ? strings.t("dockToggleButtonOn") : strings.t("dockToggleButtonOff")
+                tooltipText: root.cfg.dockEnabled ? strings.t("dockToggleOnTooltip") : strings.t("dockToggleOffTooltip")
+                bordered: true
+                selected: root.cfg.dockEnabled
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                onClicked: root.setDockIntegration(!root.cfg.dockEnabled)
+              }
+
+              Button {
+                text: strings.t("testAnimation")
+                bordered: true
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                onClicked: root.previewAnimation()
+              }
+            }
+
+            PanelSeparator { Layout.fillWidth: true }
+
+            // === 1. Visibility, Animation & Shortcut ===
+            PanelSectionHeader {
+              Layout.fillWidth: true
+              text: strings.t("section.visibility")
+              foreground: Commons.Color.popups.text
+            }
+
+            ColumnLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+
+              PlainText { text: strings.t("visibilityMode") }
+
+              ButtonGroup {
+                value: root.cfg.visibilityMode
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                options: [
+                  { value: "manual", label: strings.t("visibilityMode.manual") },
+                  { value: "hover", label: strings.t("visibilityMode.hover") },
+                  { value: "timed", label: strings.t("visibilityMode.timed") }
+                ]
+                onChanged: function(val) { root.setVisibilityMode(val) }
+              }
+
+              PlainText {
+                text: strings.t("visibilityHint." + root.cfg.visibilityMode)
+                font.pixelSize: Style.font.caption
+                color: Util.alpha(Commons.Color.popups.text, 0.62)
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+              }
+            }
+
+            SliderRow {
+              visible: root.cfg.visibilityMode === "hover" || root.cfg.visibilityMode === "timed"
+              label: strings.t("autoHideDelay")
+              valueText: Commons.I18n.formatNumber(root.cfg.autoHideDelay, 1) + " s"
+              value: root.cfg.autoHideDelay
+              minimum: 0.5
+              maximum: 15.0
+              step: 0.5
+              integer: false
+              onValueEdited: function(v) { root.patchConfig({ autoHideDelay: Math.round(v * 2) / 2 }) }
+            }
+
+            ToggleRow {
+              label: strings.t("slideAnimation")
+              checked: root.cfg.slideAnimation
+              onToggled: root.patchConfig({ slideAnimation: !root.cfg.slideAnimation })
+            }
+
+            SliderRow {
+              visible: root.cfg.slideAnimation
+              label: strings.t("slideDuration")
+              valueText: Commons.I18n.formatNumber(root.cfg.slideDuration) + " ms"
+              value: root.cfg.slideDuration
+              minimum: 80
+              maximum: 300
+              step: 10
+              onValueEdited: function(v) { root.patchConfig({ slideDuration: Math.round(v) }) }
+            }
+
+            ToggleRow {
+              visible: root.cfg.slideAnimation
+              label: strings.t("fadeOnHide")
+              checked: root.cfg.fadeOnHide
+              onToggled: root.patchConfig({ fadeOnHide: !root.cfg.fadeOnHide })
+            }
+
+            RowLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(8)
+
+              PlainText {
+                text: strings.t("shortcutCurrent") + ":"
+                color: Util.alpha(Commons.Color.popups.text, 0.72)
+              }
+              PlainText {
+                text: root.detectedShortcut || strings.t("shortcutNone")
+                font.bold: root.detectedShortcut.length > 0
+                color: root.detectedShortcut.length > 0 ? Commons.Color.accent : Util.alpha(Commons.Color.popups.text, 0.55)
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+              }
+            }
+
+            Flow {
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+
+              Repeater {
+                model: ShortcutHelper.PRESETS
+                delegate: Button {
+                  required property string modelData
+                  text: modelData
+                  bordered: true
+                  selected: root.shortcutDraft === modelData
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  fontSize: Style.font.caption
+                  onClicked: {
+                    root.recordingShortcut = false
+                    root.shortcutDraft = modelData
+                  }
+                }
+              }
+            }
+
+            RowLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+
+              TextField {
+                id: shortcutInput
+                Layout.fillWidth: true
+                text: root.shortcutDraft
+                placeholderText: strings.t("shortcutPlaceholder")
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                onTextEdited: {
+                  root.recordingShortcut = false
+                  root.shortcutDraft = text
+                }
+                onAccepted: root.applyShortcut(text)
+              }
+
+              Button {
+                text: root.recordingShortcut ? strings.t("shortcutRecording") : strings.t("shortcutRecord")
+                bordered: true
+                selected: root.recordingShortcut
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                onClicked: {
+                  root.recordingShortcut = !root.recordingShortcut
+                  if (root.recordingShortcut) keyScope.forceActiveFocus()
+                }
+              }
+
+              Button {
+                text: strings.t("shortcutApply")
+                bordered: true
+                selected: true
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                onClicked: {
+                  root.recordingShortcut = false
+                  root.applyShortcut(shortcutInput.text)
+                }
+              }
+            }
+
+            PlainText {
+              visible: root.shortcutStatus.length > 0
+              text: root.shortcutStatus
+              font.pixelSize: Style.font.caption
+              color: root.shortcutStatusError ? Commons.Color.urgent : Commons.Color.accent
+              Layout.fillWidth: true
+              wrapMode: Text.WordWrap
+            }
+
+            PlainText {
+              text: strings.t("shortcutBackupNote")
+              font.pixelSize: Style.font.caption
+              color: Util.alpha(Commons.Color.popups.text, 0.54)
+              Layout.fillWidth: true
+              wrapMode: Text.WordWrap
+            }
+
+            PanelSeparator { Layout.fillWidth: true }
+
+            // === 2. Bar Geometry ===
+            PanelSectionHeader {
+              Layout.fillWidth: true
+              text: strings.t("section.geometry")
+              foreground: Commons.Color.popups.text
+            }
+
+            SliderRow {
+              label: strings.t("height")
+              valueText: Commons.I18n.formatNumber(root.cfg.height) + " px"
+              value: root.cfg.height
+              minimum: 24
+              maximum: 56
+              step: 1
+              onValueEdited: function(v) { root.patchConfig({ height: Math.round(v) }) }
+            }
+
+            SliderRow {
+              label: strings.t("offset")
+              valueText: Commons.I18n.formatNumber(root.cfg.offset) + " px"
+              value: root.cfg.offset
+              minimum: 0
+              maximum: 32
+              step: 1
+              onValueEdited: function(v) { root.patchConfig({ offset: Math.round(v) }) }
+            }
+
+            ColumnLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+
+              PlainText { text: strings.t("lengthMode") }
+
+              ButtonGroup {
+                value: root.cfg.lengthMode
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                options: [
+                  { value: "auto", label: strings.t("lengthMode.auto") },
+                  { value: "fixed", label: strings.t("lengthMode.fixed") },
+                  { value: "full", label: strings.t("lengthMode.full") }
+                ]
+                onChanged: function(val) { root.patchConfig({ lengthMode: val }) }
+              }
+            }
+
+            SliderRow {
+              visible: root.cfg.lengthMode === "fixed"
+              label: strings.t("lengthPercent")
+              valueText: Commons.I18n.formatNumber(root.cfg.lengthPercent) + "%"
+              value: root.cfg.lengthPercent
+              minimum: 35
+              maximum: 100
+              step: 1
+              onValueEdited: function(v) { root.patchConfig({ lengthPercent: Math.round(v) }) }
+            }
+
+            ColumnLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+
+              PlainText { text: strings.t("cornerMode") }
+
+              ButtonGroup {
+                value: root.cfg.cornerMode
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                options: [
+                  { value: "pill", label: strings.t("cornerMode.pill") },
+                  { value: "custom", label: strings.t("cornerMode.custom") },
+                  { value: "sharp", label: strings.t("cornerMode.sharp") }
+                ]
+                onChanged: function(val) { root.patchConfig({ cornerMode: val }) }
+              }
+            }
+
+            SliderRow {
+              visible: root.cfg.cornerMode === "custom"
+              label: strings.t("cornerRadius")
+              valueText: Commons.I18n.formatNumber(root.cfg.cornerRadius) + " px"
+              value: root.cfg.cornerRadius
+              minimum: 0
+              maximum: 28
+              step: 1
+              onValueEdited: function(v) { root.patchConfig({ cornerRadius: Math.round(v) }) }
+            }
+
+            SliderRow {
+              label: strings.t("sectionGap")
+              valueText: Commons.I18n.formatNumber(root.cfg.sectionGap) + " px"
+              value: root.cfg.sectionGap
+              minimum: 4
+              maximum: 32
+              step: 1
+              onValueEdited: function(v) { root.patchConfig({ sectionGap: Math.round(v) }) }
+            }
+
+            SliderRow {
+              label: strings.t("endPadding")
+              valueText: Commons.I18n.formatNumber(root.cfg.endPadding) + " px"
+              value: root.cfg.endPadding
+              minimum: 4
+              maximum: 24
+              step: 1
+              onValueEdited: function(v) { root.patchConfig({ endPadding: Math.round(v) }) }
+            }
+
+            ToggleRow {
+              label: strings.t("reserveSpace")
+              hint: strings.t("reserveSpaceHint")
+              checked: root.cfg.reserveSpace
+              onToggled: root.patchConfig({ reserveSpace: !root.cfg.reserveSpace })
+            }
+
+            ToggleRow {
+              label: strings.t("showSettingsButton")
+              checked: root.cfg.showSettingsButton
+              onToggled: root.patchConfig({ showSettingsButton: !root.cfg.showSettingsButton })
+            }
+
+            PanelSeparator { Layout.fillWidth: true }
+
+            // === 3. Merged App Dock ===
+            PanelSectionHeader {
+              Layout.fillWidth: true
+              text: strings.t("section.dock")
+              foreground: Commons.Color.popups.text
+            }
+
+            ToggleRow {
+              label: strings.t("dockEnabled")
+              checked: root.cfg.dockEnabled
+              onToggled: root.setDockIntegration(!root.cfg.dockEnabled)
+            }
+
+            ToggleRow {
+              label: strings.t("syncStandaloneDock")
+              hint: strings.t("syncStandaloneDockHint")
+              checked: root.cfg.syncStandaloneDock
+              onToggled: root.patchConfig({ syncStandaloneDock: !root.cfg.syncStandaloneDock })
+            }
+
+            ColumnLayout {
+              visible: root.cfg.dockEnabled
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+
+              PlainText { text: strings.t("dockSection") }
+
+              ButtonGroup {
+                value: root.cfg.dockSection
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                options: [
+                  { value: "left", label: strings.t("dockSection.left") },
+                  { value: "centerBegin", label: strings.t("dockSection.centerBegin") },
+                  { value: "centerEnd", label: strings.t("dockSection.centerEnd") },
+                  { value: "right", label: strings.t("dockSection.right") }
+                ]
+                onChanged: function(val) { root.patchConfig({ dockSection: val }) }
+              }
+            }
+
+            SliderRow {
+              visible: root.cfg.dockEnabled
+              label: strings.t("dockIconScale")
+              valueText: Commons.I18n.formatNumber(Math.round(root.cfg.dockIconScale * 100)) + "%"
+              value: Math.round(root.cfg.dockIconScale * 100)
+              minimum: 50
+              maximum: 82
+              step: 2
+              onValueEdited: function(v) { root.patchConfig({ dockIconScale: Math.round(v) / 100 }) }
+            }
+
+            ToggleRow {
+              visible: root.cfg.dockEnabled
+              label: strings.t("dockShowRunning")
+              checked: root.cfg.dockShowRunning
+              onToggled: root.patchConfig({ dockShowRunning: !root.cfg.dockShowRunning })
+            }
+
+            ToggleRow {
+              visible: root.cfg.dockEnabled
+              label: strings.t("dockShowDivider")
+              checked: root.cfg.dockShowDivider
+              onToggled: root.patchConfig({ dockShowDivider: !root.cfg.dockShowDivider })
+            }
+
+            Item { height: Style.space(4) }
+          }
+        }
+      }
+    }
+  }
+}
