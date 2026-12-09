@@ -9,6 +9,7 @@ var LENGTH_MODES = ["auto", "fixed", "full"]
 var CORNER_MODES = ["pill", "custom", "sharp"]
 var DOCK_SECTIONS = ["left", "centerBegin", "centerEnd", "right"]
 var VISIBILITY_MODES = ["manual", "hover", "timed"]
+var STANDALONE_DOCK_MODES = ["always", "first-app", "hidden"]
 
 function defaults() {
   return {
@@ -21,10 +22,10 @@ function defaults() {
     offset: 4,
     cornerMode: "pill",
     cornerRadius: 12,
+    backgroundOpacity: -1,
     sectionGap: 10,
     endPadding: 8,
     reserveSpace: false,
-    showSettingsButton: true,
     slideAnimation: true,
     slideDuration: 200,
     fadeOnHide: true,
@@ -32,7 +33,9 @@ function defaults() {
     dockSection: "left",
     dockIconScale: 0.62,
     dockShowRunning: true,
-    dockShowAppsButton: true
+    dockShowAppsButton: true,
+    standaloneDockVisibility: "first-app",
+    settingsWidgetSeeded: false
   }
 }
 
@@ -53,6 +56,13 @@ function pickEnum(value, allowed, fallback) {
   return allowed.indexOf(s) !== -1 ? s : fallback
 }
 
+function normalizeOpacity(value) {
+  if (value === undefined || value === null || value === "") return -1
+  var num = Number(value)
+  if (!isFinite(num) || num < 0) return -1
+  return clampInt(num, 0, 100, -1)
+}
+
 function normalize(raw) {
   var base = defaults()
   if (!raw || typeof raw !== "object") return base
@@ -66,10 +76,10 @@ function normalize(raw) {
     offset: clampInt(raw.offset, 0, 32, base.offset),
     cornerMode: pickEnum(raw.cornerMode, CORNER_MODES, base.cornerMode),
     cornerRadius: clampInt(raw.cornerRadius, 0, 28, base.cornerRadius),
-    sectionGap: clampInt(raw.sectionGap, 4, 32, base.sectionGap),
+    backgroundOpacity: normalizeOpacity(raw.backgroundOpacity),
+    sectionGap: clampInt(raw.sectionGap, 0, 32, base.sectionGap),
     endPadding: clampInt(raw.endPadding, 4, 24, base.endPadding),
     reserveSpace: raw.reserveSpace !== undefined ? !!raw.reserveSpace : base.reserveSpace,
-    showSettingsButton: raw.showSettingsButton !== undefined ? !!raw.showSettingsButton : base.showSettingsButton,
     slideAnimation: raw.slideAnimation !== undefined ? !!raw.slideAnimation : base.slideAnimation,
     slideDuration: clampInt(raw.slideDuration, 80, 300, base.slideDuration),
     fadeOnHide: raw.fadeOnHide !== undefined ? !!raw.fadeOnHide : base.fadeOnHide,
@@ -77,7 +87,9 @@ function normalize(raw) {
     dockSection: pickEnum(raw.dockSection, DOCK_SECTIONS, base.dockSection),
     dockIconScale: Math.round(clampNumber(raw.dockIconScale, 0.50, 0.82, base.dockIconScale) * 100) / 100,
     dockShowRunning: raw.dockShowRunning !== undefined ? !!raw.dockShowRunning : base.dockShowRunning,
-    dockShowAppsButton: raw.dockShowAppsButton !== undefined ? !!raw.dockShowAppsButton : base.dockShowAppsButton
+    dockShowAppsButton: raw.dockShowAppsButton !== undefined ? !!raw.dockShowAppsButton : base.dockShowAppsButton,
+    standaloneDockVisibility: pickEnum(raw.standaloneDockVisibility, STANDALONE_DOCK_MODES, base.standaloneDockVisibility),
+    settingsWidgetSeeded: raw.settingsWidgetSeeded === true
   }
 }
 

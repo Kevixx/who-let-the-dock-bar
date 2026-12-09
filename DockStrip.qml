@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
@@ -21,22 +22,71 @@ Item {
   property bool showRunning: true
   property bool showAppsButton: true
   property bool dockEnabled: true
+  property real maxAlongExtent: 0
 
   readonly property string home: Quickshell.env("HOME")
   readonly property string omarchyPath: Quickshell.env("OMARCHY_PATH") || "/usr/share/omarchy"
   readonly property string userIconsPath: (Quickshell.env("XDG_DATA_HOME") || home + "/.local/share") + "/icons/"
   readonly property color barForeground: root.bar ? root.bar.barForeground : Commons.Color.bar.text
 
-  readonly property int iconSize: Math.max(14, Math.round(root.barSize * Math.max(0.48, Math.min(0.84, root.iconScale))))
-  readonly property int slotAlong: Math.max(root.iconSize + Style.space(8), Math.round(root.barSize * 0.94))
-  readonly property int slotCount: itemModel.count + (root.showAppsButton ? 1 : 0)
+  readonly property int rawIconSize: Math.max(14, Math.round(root.barSize * Math.max(0.48, Math.min(0.84, root.iconScale))))
+  readonly property int iconSize: root.vertical
+    ? Math.max(14, Math.min(rawIconSize, root.barSize - Style.space(16)))
+    : rawIconSize
+  readonly property int slotAlong: root.vertical
+    ? Math.max(root.iconSize + Style.space(6), Math.round(root.barSize * 0.82))
+    : Math.max(root.iconSize + Style.space(8), Math.round(root.barSize * 0.94))
+  readonly property real appsButtonExtent: root.showAppsButton ? root.slotAlong : 0
+  readonly property real minVisibleExtent: root.appsButtonExtent + root.slotAlong
 
+  // Drag-to-reorder and external drag-in state (matching Omarchy's native dock).
+  property int dragIndex: -1
+  property int dropIndex: -1
+  property real dragOffset: 0
+  readonly property bool dragging: dragIndex >= 0
+  property bool animateShifts: true
+  property bool hoverStale: false
+  property point dropPoint
+  property int insertIndex: -1
+  property bool pendingModelSync: false
+
+  // Scroll state when apps exceed the available bar budget (bar thickness stays unchanged).
+  property real scrollOffset: 0
+  property bool animateScroll: true
+  property bool scrollbarDragging: false
+  property int edgeScrollDir: 0
+  property real lastDragAlong: 0
+  property real lastDragAcross: 0
+
+  readonly property int appSlotCount: itemModel.count + (root.insertIndex >= 0 ? 1 : 0)
+  readonly property int slotCount: appSlotCount + (root.showAppsButton ? 1 : 0)
   readonly property bool hasApps: root.dockEnabled && slotCount > 0
-  readonly property real alongExtent: hasApps ? slotCount * slotAlong : 0
+
+  readonly property real appsContentExtent: appSlotCount * root.slotAlong
+  readonly property real maxAppsExtent: root.maxAlongExtent > 0
+    ? Math.max(root.slotAlong, root.maxAlongExtent - root.appsButtonExtent)
+    : appsContentExtent
+  readonly property real appsViewportExtent: Math.min(appsContentExtent, maxAppsExtent)
+  readonly property real maxScroll: Math.max(0, appsContentExtent - appsViewportExtent)
+  readonly property bool scrollable: maxScroll > 1
+  readonly property bool dockHovered: dockHoverHandler.hovered || scrollbarMouse.containsMouse || root.scrollbarDragging
+  readonly property bool busy: root.dragging || root.scrollbarDragging
+
+  readonly property real alongExtent: hasApps ? (root.appsButtonExtent + root.appsViewportExtent) : 0
+
+  Behavior on scrollOffset {
+    enabled: root.animateScroll && !root.scrollbarDragging && root.edgeScrollDir === 0
+    NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic }
+  }
+
+  onMaxScrollChanged: {
+    if (root.scrollOffset > root.maxScroll) root.setScrollImmediate(root.maxScroll)
+    if (!root.scrollable) root.edgeScrollDir = 0
+  }
 
   visible: hasApps
-  implicitWidth: hasApps ? (root.vertical ? root.barSize : root.alongExtent) : 0
-  implicitHeight: hasApps ? (root.vertical ? root.alongExtent : root.barSize) : 0
+  implicitWidth: hasApps ? (root.vertical ? root.barSize : Math.round(root.alongExtent)) : 0
+  implicitHeight: hasApps ? (root.vertical ? Math.round(root.alongExtent) : root.barSize) : 0
   width: implicitWidth
   height: implicitHeight
 
@@ -105,7 +155,9 @@ Item {
   property bool iconsRevisionInitialized: false
 
   property var dockClickModes: ({})
+  property var desktopHiddenEntryIds: ({})
   property bool desktopScanQueued: false
+  signal desktopEntriesRefreshed()
 
   function iconIndexScanCommand() {
     return [
@@ -176,14 +228,19 @@ Item {
 
   function loadDesktopEntryScan(output) {
     const modes = ({})
+    const hidden = ({})
     const lines = String(output || "").split("\n")
     for (let i = 0; i < lines.length; i++) {
       const fields = lines[i].split("\t")
       if (fields[0] === "dock-click" && fields.length >= 3 && fields[2]) {
-        modes[fields[2]] = fields[1]
+        modes[DockLogic.normalizeId(fields[2])] = fields[1]
+      } else if (fields[0] === "hidden" && fields.length >= 2 && fields[1]) {
+        hidden[DockLogic.normalizeId(fields[1])] = true
       }
     }
     root.dockClickModes = modes
+    root.desktopHiddenEntryIds = hidden
+    root.desktopEntriesRefreshed()
   }
 
   Process {
@@ -380,6 +437,11 @@ Item {
   }
 
   function syncItemModel() {
+    if (root.dragging) {
+      root.pendingModelSync = true
+      return
+    }
+    root.pendingModelSync = false
     const keys = root.shownKeys()
     for (let i = 0; i < keys.length; i++) {
       if (i < itemModel.count && itemModel.get(i).key === keys[i]) continue
@@ -429,6 +491,24 @@ Item {
   function terminalCommand(entry) {
     if (!entry || !entry.runInTerminal) return []
     return (entry.command || []).filter(function(word) { return !/^%[a-zA-Z]$/.test(String(word)) })
+  }
+
+  function launchEntry(entry) {
+    if (!entry) return
+    const id = String(entry.id || "")
+    if (!id) return
+    const existing = root.itemFor(id)
+    if (existing) {
+      const next = Object.assign({}, root.launches)
+      next[id] = { at: Date.now(), windows: existing.windows.length }
+      root.launches = next
+    }
+    const termCmd = root.terminalCommand(entry)
+    if (termCmd.length > 0) {
+      Util.execArgv(["omarchy-launch-tui"].concat(termCmd))
+      return
+    }
+    Util.execArgv(["uwsm-app", "--", "gtk-launch", "--", id + ".desktop"])
   }
 
   function launch(item) {
@@ -519,8 +599,141 @@ Item {
   }
 
   function openApps() {
-    if (IpcRegistry.call("omarchy.dock", "apps", []).ran) return
-    Util.execArgv(["omarchy-shell", "omarchy.dock", "apps"])
+    if (root.bar && typeof root.bar.toggleAppGrid === "function") {
+      root.bar.toggleAppGrid()
+    }
+  }
+
+  function isPinned(key) {
+    const id = DockLogic.normalizeId(key)
+    return id.length > 0 && root.pinnedKeys.indexOf(id) >= 0
+  }
+
+  function settleShifts() {
+    root.animateShifts = false
+    Qt.callLater(function() { root.animateShifts = true })
+  }
+
+  function setScrollImmediate(nextOffset) {
+    root.animateScroll = false
+    root.scrollOffset = DockLogic.clampScroll(nextOffset, root.appsContentExtent, root.appsViewportExtent)
+    Qt.callLater(function() { root.animateScroll = true })
+  }
+
+  function scrollByWheel(wheel) {
+    if (!root.scrollable) return false
+    if (root.bar && typeof root.bar.clearTooltip === "function") root.bar.clearTooltip()
+    if (root.menuOpen) root.close()
+    const px = wheel.pixelDelta
+    if (px && (px.x !== 0 || px.y !== 0)) {
+      const primary = Math.abs(px.x) > Math.abs(px.y) ? px.x : px.y
+      root.setScrollImmediate(root.scrollOffset - primary * Style.touchpadScrollFactor)
+      return true
+    }
+    const ad = wheel.angleDelta
+    if (!ad || (ad.x === 0 && ad.y === 0)) return false
+    const step = Math.abs(ad.x) > Math.abs(ad.y) ? ad.x : ad.y
+    const pixels = -(step / 120) * root.slotAlong * 2.5
+    root.scrollOffset = DockLogic.clampScroll(root.scrollOffset + pixels, root.appsContentExtent, root.appsViewportExtent)
+    return true
+  }
+
+  function ensureIndexVisible(index) {
+    if (!root.scrollable || index < 0) return
+    const slotStart = index * root.slotAlong
+    const slotEnd = slotStart + root.slotAlong
+    if (slotStart < root.scrollOffset) {
+      root.scrollOffset = DockLogic.clampScroll(slotStart, root.appsContentExtent, root.appsViewportExtent)
+    } else if (slotEnd > root.scrollOffset + root.appsViewportExtent) {
+      root.scrollOffset = DockLogic.clampScroll(slotEnd - root.appsViewportExtent, root.appsContentExtent, root.appsViewportExtent)
+    }
+  }
+
+  function updateEdgeScroll(viewportAlong) {
+    if (!root.scrollable) {
+      root.edgeScrollDir = 0
+      return
+    }
+    const zone = Math.min(root.slotAlong * 0.75, root.appsViewportExtent * 0.25)
+    if (viewportAlong < zone && root.scrollOffset > 0) root.edgeScrollDir = -1
+    else if (viewportAlong > root.appsViewportExtent - zone && root.scrollOffset < root.maxScroll) root.edgeScrollDir = 1
+    else root.edgeScrollDir = 0
+  }
+
+  Timer {
+    id: edgeAutoScrollTimer
+    interval: 16
+    repeat: true
+    running: (root.dragging || root.insertIndex >= 0) && root.scrollable && root.edgeScrollDir !== 0
+    onTriggered: {
+      const step = root.edgeScrollDir * Math.max(4, Math.round(root.slotAlong * 0.18))
+      const next = DockLogic.clampScroll(root.scrollOffset + step, root.appsContentExtent, root.appsViewportExtent)
+      if (next === root.scrollOffset) {
+        root.edgeScrollDir = 0
+        return
+      }
+      root.setScrollImmediate(next)
+      if (root.insertIndex >= 0) {
+        root.insertIndex = root.slotIndexAt(
+          root.vertical ? root.lastDragAcross : root.lastDragAlong,
+          root.vertical ? root.lastDragAlong : root.lastDragAcross
+        )
+      } else if (root.dragging) {
+        const delta = root.dragOffset + step
+        const minOffset = -root.dragIndex * root.slotAlong - root.slotAlong * 0.25
+        const maxOffset = (appRepeater.count - 1 - root.dragIndex) * root.slotAlong + root.slotAlong * 0.25
+        root.dragOffset = Math.max(minOffset, Math.min(maxOffset, delta))
+        root.dropIndex = DockLogic.dropIndex(root.dragIndex, root.dragOffset, root.slotAlong, appRepeater.count)
+      }
+    }
+  }
+
+  function endDrag() {
+    root.edgeScrollDir = 0
+    root.settleShifts()
+    root.hoverStale = true
+    root.dragIndex = -1
+    root.dropIndex = -1
+    root.dragOffset = 0
+    if (root.pendingModelSync) {
+      root.pendingModelSync = false
+      root.syncItemModel()
+    }
+  }
+
+  function moveItem(fromIndex, toIndex) {
+    const keys = root.shownKeys()
+    if (fromIndex !== toIndex && fromIndex >= 0 && fromIndex < keys.length) {
+      root.placeAt(keys[fromIndex], toIndex)
+      root.ensureIndexVisible(toIndex)
+    }
+  }
+
+  function pinAt(key, index) {
+    const id = DockLogic.normalizeId(key)
+    if (!id) return
+    const from = root.shownKeys().indexOf(id)
+    const target = from >= 0 && from < index ? index - 1 : index
+    root.placeAt(id, target)
+    Qt.callLater(function() { root.ensureIndexVisible(target) })
+  }
+
+  function slotIndexAt(localX, localY) {
+    const vpAlong = (root.vertical ? localY : localX) - root.appsButtonExtent
+    const contentAlong = vpAlong + root.scrollOffset
+    return DockLogic.externalInsertIndex(contentAlong, 0, root.slotAlong, itemModel.count, root.insertIndex)
+  }
+
+  function setExternalInsertAt(localX, localY) {
+    root.lastDragAlong = root.vertical ? localY : localX
+    root.lastDragAcross = root.vertical ? localX : localY
+    root.updateEdgeScroll(root.lastDragAlong - root.appsButtonExtent)
+    root.insertIndex = root.slotIndexAt(localX, localY)
+  }
+
+  function clearExternalDrag() {
+    root.edgeScrollDir = 0
+    root.insertIndex = -1
   }
 
   function savePins(pins) {
@@ -601,354 +814,716 @@ Item {
     anchors.fill: parent
     visible: root.hasApps
 
-    Flow {
-      id: slotFlow
+    HoverHandler {
+      id: dockHoverHandler
+      onPointChanged: {
+        if (!root.hoverStale || root.dragging) return
+        const at = point.position
+        if (Math.hypot(at.x - root.dropPoint.x, at.y - root.dropPoint.y) > Style.space(4)) root.hoverStale = false
+      }
+    }
+
+    WheelHandler {
+      enabled: root.scrollable
+      acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+      target: null
+      onWheel: function(wheel) {
+        if (root.scrollByWheel(wheel)) wheel.accepted = true
+      }
+    }
+
+    // Pinned 3x3 Apps button stays stationary at the start while app icons scroll.
+    Item {
+      id: appsSlot
+      z: 3
+      visible: root.showAppsButton
       x: 0
       y: 0
-      width: root.vertical ? root.barSize : (root.slotCount * root.slotAlong)
-      height: root.vertical ? (root.slotCount * root.slotAlong) : root.barSize
-      flow: root.vertical ? Flow.TopToBottom : Flow.LeftToRight
-      spacing: 0
+      width: root.showAppsButton ? (root.vertical ? root.barSize : root.slotAlong) : 0
+      height: root.showAppsButton ? (root.vertical ? root.slotAlong : root.barSize) : 0
+
+      property bool interactive: true
+      property bool pressable: true
+      property bool concealed: false
+      property int heldButtons: Qt.NoButton
+      property var registeredBar: null
+      readonly property bool hovered: appsMouse.containsMouse && !root.scrollbarDragging
+      readonly property bool pressed: ((appsMouse.pressedButtons | heldButtons) & (Qt.LeftButton | Qt.RightButton)) !== 0
+      readonly property bool tooltipHovered: visible && interactive && !concealed && !root.dragging && !root.scrollbarDragging && root.insertIndex < 0 && appsMouse.containsMouse
+
+      function syncClickRegistration() {
+        if (registeredBar && typeof registeredBar.unregisterClickTarget === "function")
+          registeredBar.unregisterClickTarget(appsSlot)
+        registeredBar = root.bar
+        if (registeredBar && typeof registeredBar.registerClickTarget === "function")
+          registeredBar.registerClickTarget(appsSlot)
+      }
+
+      function triggerPress(button) {
+        if (root && root.bar && typeof root.bar.hideTooltip === "function") root.bar.hideTooltip(appsSlot)
+        if (root.menuOpen) root.close()
+        if (button === Qt.LeftButton) {
+          root.openApps()
+        } else if (button === Qt.RightButton && root.bar && typeof root.bar.openSettings === "function") {
+          root.bar.openSettings()
+        }
+      }
+
+      onVisibleChanged: {
+        if (!visible && registeredBar && typeof registeredBar.hideTooltip === "function")
+          registeredBar.hideTooltip(appsSlot)
+      }
+
+      Connections {
+        target: root
+        function onBarChanged() { appsSlot.syncClickRegistration() }
+      }
+
+      Component.onCompleted: syncClickRegistration()
+      Component.onDestruction: {
+        if (registeredBar && typeof registeredBar.hideTooltip === "function")
+          registeredBar.hideTooltip(appsSlot)
+        if (registeredBar && typeof registeredBar.unregisterClickTarget === "function")
+          registeredBar.unregisterClickTarget(appsSlot)
+      }
+
+      Rectangle {
+        id: appsHoverBackdrop
+        width: root.iconSize + Style.space(6)
+        height: root.iconSize + Style.space(6)
+        anchors.centerIn: appsIconContainer
+        radius: Math.round(width * 0.28)
+        color: appsSlot.hovered
+          ? Util.alpha(root.barForeground, 0.12)
+          : "transparent"
+
+        Behavior on color {
+          ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+        }
+      }
 
       Item {
-        id: appsSlot
-        visible: root.showAppsButton
-        width: root.showAppsButton ? (root.vertical ? root.barSize : root.slotAlong) : 0
-        height: root.showAppsButton ? (root.vertical ? root.slotAlong : root.barSize) : 0
+        id: appsIconContainer
+        width: root.iconSize
+        height: root.iconSize
+        x: Math.round((parent.width - width) / 2)
+        y: root.vertical
+          ? Math.round((parent.height - height) / 2)
+          : Math.round((parent.height - height) / 2) - Style.space(1)
 
-        property bool interactive: true
-        property bool pressable: true
-        property bool concealed: false
-        property int heldButtons: Qt.NoButton
-        property var registeredBar: null
-        readonly property bool hovered: appsMouse.containsMouse
-        readonly property bool pressed: ((appsMouse.pressedButtons | heldButtons) & (Qt.LeftButton | Qt.RightButton)) !== 0
-        readonly property bool tooltipHovered: visible && interactive && !concealed && appsMouse.containsMouse
+        scale: appsSlot.pressed ? 0.88 : (appsSlot.hovered ? 1.1 : 1)
 
-        function syncClickRegistration() {
-          if (registeredBar && typeof registeredBar.unregisterClickTarget === "function")
-            registeredBar.unregisterClickTarget(appsSlot)
-          registeredBar = root.bar
-          if (registeredBar && typeof registeredBar.registerClickTarget === "function")
-            registeredBar.registerClickTarget(appsSlot)
+        Behavior on scale {
+          NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
         }
 
-        function triggerPress(button) {
-          if (root && root.bar && typeof root.bar.hideTooltip === "function") root.bar.hideTooltip(appsSlot)
-          if (root.menuOpen) root.close()
-          if (button === Qt.LeftButton) {
-            root.openApps()
-          } else if (button === Qt.RightButton && root.bar && typeof root.bar.openSettings === "function") {
-            root.bar.openSettings()
-          }
-        }
+        // 3x3 grid of app squares matching Omarchy's native dock Apps button.
+        Grid {
+          id: appsGridIcon
+          readonly property real dpr: Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1
+          readonly property real square: Math.max(2, Math.round(root.iconSize * 0.185 * dpr) / dpr)
 
-        onVisibleChanged: {
-          if (!visible && registeredBar && typeof registeredBar.hideTooltip === "function")
-            registeredBar.hideTooltip(appsSlot)
-        }
+          anchors.centerIn: parent
+          columns: 3
+          spacing: Math.max(1, Math.round(root.iconSize * 0.09))
 
-        Connections {
-          target: root
-          function onBarChanged() { appsSlot.syncClickRegistration() }
-        }
+          Repeater {
+            model: 9
 
-        Component.onCompleted: syncClickRegistration()
-        Component.onDestruction: {
-          if (registeredBar && typeof registeredBar.hideTooltip === "function")
-            registeredBar.hideTooltip(appsSlot)
-          if (registeredBar && typeof registeredBar.unregisterClickTarget === "function")
-            registeredBar.unregisterClickTarget(appsSlot)
-        }
-
-        Rectangle {
-          id: appsHoverBackdrop
-          width: root.iconSize + Style.space(6)
-          height: root.iconSize + Style.space(6)
-          anchors.centerIn: appsIconContainer
-          radius: Math.round(width * 0.28)
-          color: appsSlot.hovered
-            ? Util.alpha(root.barForeground, 0.12)
-            : "transparent"
-
-          Behavior on color {
-            ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
-          }
-        }
-
-        Item {
-          id: appsIconContainer
-          width: root.iconSize
-          height: root.iconSize
-          x: Math.round((parent.width - width) / 2)
-          y: root.vertical
-            ? Math.round((parent.height - height) / 2)
-            : Math.round((parent.height - height) / 2) - Style.space(1)
-
-          scale: appsSlot.pressed ? 0.88 : (appsSlot.hovered ? 1.1 : 1)
-
-          Behavior on scale {
-            NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
-          }
-
-          // 3x3 grid of app squares matching Omarchy's native dock Apps button.
-          Grid {
-            id: appsGridIcon
-            readonly property real dpr: Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1
-            readonly property real square: Math.max(2, Math.round(root.iconSize * 0.185 * dpr) / dpr)
-
-            anchors.centerIn: parent
-            columns: 3
-            spacing: Math.max(1, Math.round(root.iconSize * 0.09))
-
-            Repeater {
-              model: 9
-
-              delegate: Rectangle {
-                width: appsGridIcon.square
-                height: appsGridIcon.square
-                radius: Math.max(1, Math.round(appsGridIcon.square * 0.2))
-                color: root.barForeground
-              }
+            delegate: Rectangle {
+              width: appsGridIcon.square
+              height: appsGridIcon.square
+              radius: Math.max(1, Math.round(appsGridIcon.square * 0.2))
+              color: root.barForeground
             }
-          }
-        }
-
-        MouseArea {
-          id: appsMouse
-          anchors.fill: parent
-          hoverEnabled: true
-          acceptedButtons: Qt.LeftButton | Qt.RightButton
-          cursorShape: Qt.PointingHandCursor
-          onEntered: {
-            if (root.bar && !root.menuOpen && typeof root.bar.showTooltip === "function")
-              root.bar.showTooltip(appsSlot, strings.t("appsTooltip"))
-          }
-          onExited: {
-            if (root.bar && typeof root.bar.hideTooltip === "function")
-              root.bar.hideTooltip(appsSlot)
-          }
-          onClicked: function(mouse) {
-            appsSlot.triggerPress(mouse.button)
           }
         }
       }
 
-      Repeater {
-        id: appRepeater
-        model: itemModel
+      MouseArea {
+        id: appsMouse
+        anchors.fill: parent
+        hoverEnabled: true
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        cursorShape: Qt.PointingHandCursor
+        onEntered: {
+          if (root.bar && !root.menuOpen && !root.dragging && !root.scrollbarDragging && root.insertIndex < 0 && typeof root.bar.showTooltip === "function")
+            root.bar.showTooltip(appsSlot, strings.t("appsTooltip"))
+        }
+        onExited: {
+          if (root.bar && typeof root.bar.hideTooltip === "function")
+            root.bar.hideTooltip(appsSlot)
+        }
+        onClicked: function(mouse) {
+          appsSlot.triggerPress(mouse.button)
+        }
+      }
+    }
 
-        delegate: Item {
-          id: appSlot
-          required property int index
-          required property string key
+    // Clipped scrollable viewport holding pinned/running app icons + hover scrollbar.
+    Item {
+      id: appsViewport
+      z: 1
+      clip: true
+      x: root.vertical ? 0 : root.appsButtonExtent
+      y: root.vertical ? root.appsButtonExtent : 0
+      width: root.vertical ? root.barSize : Math.round(root.appsViewportExtent)
+      height: root.vertical ? Math.round(root.appsViewportExtent) : root.barSize
 
-          readonly property var modelData: root.itemFor(key)
-          readonly property string displayName: root.displayNameFor(modelData)
-          readonly property bool launching: root.isLaunching(key)
-          readonly property bool running: !!modelData && modelData.windows.length > 0
-          readonly property bool focused: {
-            if (!modelData || !modelData.windows) return false
-            for (let i = 0; i < modelData.windows.length; i++) {
-              if (modelData.windows[i].toplevel && modelData.windows[i].toplevel.activated) return true
+      // Alpha mask for smooth edge-fade when icons overflow the scrollable viewport.
+      // Built from static-gradient rectangles + animated solid covers (never mutating
+      // GradientStop values dynamically) and kept permanently layer-enabled because
+      // Qt 6 MultiEffect latches the first texture state it observes on maskSource.
+      Item {
+        id: viewportFadeMask
+        anchors.fill: parent
+        visible: false
+        layer.enabled: true
+        layer.smooth: true
+
+        property real startFade: root.scrollable && root.scrollOffset > 1 ? 1.0 : 0.0
+        property real endFade: root.scrollable && root.scrollOffset < root.maxScroll - 1 ? 1.0 : 0.0
+
+        Behavior on startFade {
+          NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+        }
+        Behavior on endFade {
+          NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+        }
+
+        readonly property real extent: root.vertical ? height : width
+        readonly property real maxFadeRatio: root.vertical ? 0.16 : 0.22
+        readonly property real fadePx: Math.max(
+          Style.space(8),
+          Math.round(
+            extent >= root.slotAlong * 1.8
+              ? Math.min(root.slotAlong * (root.vertical ? 0.65 : 0.9), extent * maxFadeRatio)
+              : extent * 0.22
+          )
+        )
+
+        // Start edge: static transparent -> opaque gradient under an animated solid cover.
+        // At the inner edge (alpha = 1), srcOver(1 - startFade, 1) === 1 so there is never a seam.
+        Item {
+          x: 0
+          y: 0
+          width: root.vertical ? parent.width : viewportFadeMask.fadePx
+          height: root.vertical ? viewportFadeMask.fadePx : parent.height
+
+          Rectangle {
+            anchors.fill: parent
+            gradient: Gradient {
+              orientation: root.vertical ? Gradient.Vertical : Gradient.Horizontal
+              GradientStop { position: 0.0; color: "#00000000" }
+              GradientStop { position: 1.0; color: "#ff000000" }
             }
-            return false
-          }
-          readonly property bool allMinimized: {
-            if (!running) return false
-            for (let i = 0; i < modelData.windows.length; i++) {
-              if (!modelData.windows[i].minimized) return false
-            }
-            return true
-          }
-
-          property bool interactive: true
-          property bool pressable: true
-          property bool concealed: false
-          property int heldButtons: Qt.NoButton
-          property var registeredBar: null
-          readonly property bool hovered: slotMouse.containsMouse
-          readonly property bool pressed: ((slotMouse.pressedButtons | heldButtons) & (Qt.LeftButton | Qt.MiddleButton | Qt.RightButton)) !== 0
-          readonly property bool tooltipHovered: visible && interactive && !concealed && slotMouse.containsMouse
-
-          width: root.vertical ? root.barSize : root.slotAlong
-          height: root.vertical ? root.slotAlong : root.barSize
-
-          function syncClickRegistration() {
-            if (registeredBar && typeof registeredBar.unregisterClickTarget === "function")
-              registeredBar.unregisterClickTarget(appSlot)
-            registeredBar = root.bar
-            if (registeredBar && typeof registeredBar.registerClickTarget === "function")
-              registeredBar.registerClickTarget(appSlot)
-          }
-
-          function triggerPress(button) {
-            if (root && root.bar && typeof root.bar.hideTooltip === "function") root.bar.hideTooltip(appSlot)
-            if (!appSlot.modelData) return
-            if (button === Qt.RightButton) {
-              if (root.menuOpen && root.menuKey === appSlot.key) root.close()
-              else root.openMenu(appSlot.key, appSlot)
-              return
-            }
-            if (root.menuOpen) root.close()
-            if (button === Qt.MiddleButton) root.launch(appSlot.modelData)
-            else if (button === Qt.LeftButton) root.activate(appSlot.modelData)
-          }
-
-          Connections {
-            target: root
-            function onBarChanged() { appSlot.syncClickRegistration() }
-          }
-
-          Component.onCompleted: syncClickRegistration()
-          Component.onDestruction: {
-            if (registeredBar && typeof registeredBar.hideTooltip === "function")
-              registeredBar.hideTooltip(appSlot)
-            if (registeredBar && typeof registeredBar.unregisterClickTarget === "function")
-              registeredBar.unregisterClickTarget(appSlot)
           }
 
           Rectangle {
-            id: hoverBackdrop
-            width: root.iconSize + Style.space(6)
-            height: root.iconSize + Style.space(6)
-            anchors.centerIn: iconContainer
-            radius: Math.round(width * 0.28)
-            color: appSlot.hovered || (root.menuOpen && root.menuKey === appSlot.key)
-              ? Util.alpha(root.barForeground, 0.12)
-              : "transparent"
+            anchors.fill: parent
+            color: "#ff000000"
+            opacity: 1.0 - viewportFadeMask.startFade
+          }
+        }
+
+        // Unfaded interior band.
+        Rectangle {
+          x: root.vertical ? 0 : viewportFadeMask.fadePx
+          y: root.vertical ? viewportFadeMask.fadePx : 0
+          width: root.vertical ? parent.width : Math.max(0, parent.width - viewportFadeMask.fadePx * 2)
+          height: root.vertical ? Math.max(0, parent.height - viewportFadeMask.fadePx * 2) : parent.height
+          color: "#ff000000"
+        }
+
+        // End edge: static opaque -> transparent gradient under an animated solid cover.
+        Item {
+          x: root.vertical ? 0 : Math.max(0, parent.width - viewportFadeMask.fadePx)
+          y: root.vertical ? Math.max(0, parent.height - viewportFadeMask.fadePx) : 0
+          width: root.vertical ? parent.width : viewportFadeMask.fadePx
+          height: root.vertical ? viewportFadeMask.fadePx : parent.height
+
+          Rectangle {
+            anchors.fill: parent
+            gradient: Gradient {
+              orientation: root.vertical ? Gradient.Vertical : Gradient.Horizontal
+              GradientStop { position: 0.0; color: "#ff000000" }
+              GradientStop { position: 1.0; color: "#00000000" }
+            }
+          }
+
+          Rectangle {
+            anchors.fill: parent
+            color: "#ff000000"
+            opacity: 1.0 - viewportFadeMask.endFade
+          }
+        }
+      }
+
+      // Masked content layer so clipped icons dissolve smoothly at overflowing edges
+      // on transparent, glassy, and opaque bars alike, while keeping the hover
+      // scrollbar crisp outside the mask.
+      Item {
+        id: appsContentLayer
+        anchors.fill: parent
+        clip: true
+        layer.enabled: root.scrollable && appsViewport.width > 0 && appsViewport.height > 0
+        layer.smooth: true
+        layer.effect: MultiEffect {
+          maskEnabled: true
+          maskSource: viewportFadeMask
+          maskThresholdMin: 0.5
+          maskSpreadAtMin: 1.0
+        }
+
+        // Subtle visual landing slot while dragging an app in from the Apps grid.
+        Rectangle {
+          id: dropIndicator
+        readonly property real slotPos: Math.max(0, root.insertIndex) * root.slotAlong - root.scrollOffset
+        readonly property real boxSize: root.iconSize + Style.space(6)
+
+        visible: opacity > 0.01
+        opacity: root.insertIndex >= 0 ? 1 : 0
+        width: boxSize
+        height: boxSize
+        radius: Math.round(boxSize * 0.28)
+        color: Util.alpha(Commons.Color.accent, 0.16)
+        border.width: 1
+        border.color: Util.alpha(Commons.Color.accent, 0.45)
+        x: root.vertical
+          ? Math.round((root.barSize - width) / 2)
+          : Math.round(slotPos + (root.slotAlong - width) / 2)
+        y: root.vertical
+          ? Math.round(slotPos + (root.slotAlong - height) / 2)
+          : Math.round((root.barSize - height) / 2) - Style.space(1)
+
+        Behavior on opacity {
+          NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+        }
+        Behavior on x {
+          enabled: !root.vertical && root.insertIndex >= 0 && root.edgeScrollDir === 0
+          NumberAnimation { duration: Style.duration(140); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+        }
+        Behavior on y {
+          enabled: root.vertical && root.insertIndex >= 0 && root.edgeScrollDir === 0
+          NumberAnimation { duration: Style.duration(140); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+        }
+      }
+
+      Flow {
+        id: slotFlow
+        x: root.vertical ? 0 : Math.round(-root.scrollOffset)
+        y: root.vertical ? Math.round(-root.scrollOffset) : 0
+        width: root.vertical ? root.barSize : root.appsContentExtent
+        height: root.vertical ? root.appsContentExtent : root.barSize
+        flow: root.vertical ? Flow.TopToBottom : Flow.LeftToRight
+        spacing: 0
+
+        Repeater {
+          id: appRepeater
+          model: itemModel
+
+          delegate: Item {
+            id: appSlot
+            required property int index
+            required property string key
+
+            readonly property var modelData: root.itemFor(key)
+            readonly property string displayName: root.displayNameFor(modelData)
+            readonly property bool launching: root.isLaunching(key)
+            readonly property bool running: !!modelData && modelData.windows.length > 0
+            readonly property bool focused: {
+              if (!modelData || !modelData.windows) return false
+              for (let i = 0; i < modelData.windows.length; i++) {
+                if (modelData.windows[i].toplevel && modelData.windows[i].toplevel.activated) return true
+              }
+              return false
+            }
+            readonly property bool allMinimized: {
+              if (!running) return false
+              for (let i = 0; i < modelData.windows.length; i++) {
+                if (!modelData.windows[i].minimized) return false
+              }
+              return true
+            }
+
+            property bool interactive: true
+            property bool pressable: true
+            property bool concealed: false
+            property int heldButtons: Qt.NoButton
+            property var registeredBar: null
+            readonly property bool lifted: root.dragIndex === index
+            readonly property bool inViewport: lifted || !root.scrollable
+              || ((index + 1) * root.slotAlong > root.scrollOffset + 2
+                && index * root.slotAlong < root.scrollOffset + root.appsViewportExtent - 2)
+            property point pressPoint
+            property bool dragged: false
+            readonly property bool hovered: slotMouse.containsMouse && inViewport && !root.hoverStale && !root.dragging && !root.scrollbarDragging && root.insertIndex < 0
+            readonly property bool pressed: ((slotMouse.pressedButtons | heldButtons) & (Qt.LeftButton | Qt.MiddleButton | Qt.RightButton)) !== 0
+            readonly property bool tooltipHovered: visible && inViewport && interactive && !concealed && !root.dragging && !root.scrollbarDragging && root.insertIndex < 0 && slotMouse.containsMouse
+
+            readonly property real shift: root.insertIndex >= 0
+              ? (index >= root.insertIndex ? root.slotAlong : 0)
+              : !root.dragging ? 0
+              : lifted ? root.dragOffset
+              : (root.dragIndex < index && index <= root.dropIndex) ? -root.slotAlong
+              : (root.dropIndex <= index && index < root.dragIndex) ? root.slotAlong
+              : 0
+            property real displayedShift: shift
+
+            Behavior on displayedShift {
+              enabled: root.animateShifts && ((root.dragging && !appSlot.lifted) || root.insertIndex >= 0)
+              NumberAnimation { duration: Style.duration(150); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+            }
+
+            z: lifted ? 2 : 0
+            width: root.vertical ? root.barSize : root.slotAlong
+            height: root.vertical ? root.slotAlong : root.barSize
+
+            function contentPoint(event) {
+              return appSlot.mapToItem(slotFlow, event.x, event.y)
+            }
+
+            function pointerInViewport(event) {
+              if (!root.scrollable) return true
+              const vp = appSlot.mapToItem(appsViewport, event.x, event.y)
+              return vp.x >= 0 && vp.y >= 0 && vp.x <= appsViewport.width && vp.y <= appsViewport.height
+            }
+
+            function syncClickRegistration() {
+              if (registeredBar && typeof registeredBar.unregisterClickTarget === "function")
+                registeredBar.unregisterClickTarget(appSlot)
+              registeredBar = root.bar
+              if (registeredBar && typeof registeredBar.registerClickTarget === "function")
+                registeredBar.registerClickTarget(appSlot)
+            }
+
+            function triggerPress(button) {
+              if (root && root.bar && typeof root.bar.hideTooltip === "function") root.bar.hideTooltip(appSlot)
+              if (!appSlot.modelData) return
+              if (button === Qt.RightButton) {
+                if (root.menuOpen && root.menuKey === appSlot.key) root.close()
+                else root.openMenu(appSlot.key, appSlot)
+                return
+              }
+              if (root.menuOpen) root.close()
+              if (button === Qt.MiddleButton) root.launch(appSlot.modelData)
+              else if (button === Qt.LeftButton) root.activate(appSlot.modelData)
+            }
+
+            Connections {
+              target: root
+              function onBarChanged() { appSlot.syncClickRegistration() }
+            }
+
+            Component.onCompleted: syncClickRegistration()
+            Component.onDestruction: {
+              if (registeredBar && typeof registeredBar.hideTooltip === "function")
+                registeredBar.hideTooltip(appSlot)
+              if (registeredBar && typeof registeredBar.unregisterClickTarget === "function")
+                registeredBar.unregisterClickTarget(appSlot)
+            }
+
+            Item {
+              id: slotVisual
+              anchors.fill: parent
+              transform: Translate {
+                x: root.vertical ? 0 : appSlot.displayedShift
+                y: root.vertical ? appSlot.displayedShift : 0
+              }
+
+              Rectangle {
+                id: hoverBackdrop
+                width: root.iconSize + Style.space(6)
+                height: root.iconSize + Style.space(6)
+                anchors.centerIn: iconContainer
+                radius: Math.round(width * 0.28)
+                color: appSlot.lifted || appSlot.hovered || (root.menuOpen && root.menuKey === appSlot.key)
+                  ? Util.alpha(root.barForeground, 0.12)
+                  : "transparent"
+
+                Behavior on color {
+                  ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+                }
+              }
+
+              Item {
+                id: iconContainer
+                property real pulse: 1
+                property url iconUrl: appSlot.modelData ? root.iconFor(appSlot.modelData) : ""
+
+                width: root.iconSize
+                height: root.iconSize
+                x: Math.round((parent.width - width) / 2)
+                y: root.vertical
+                  ? Math.round((parent.height - height) / 2)
+                  : Math.round((parent.height - height) / 2) - Style.space(1)
+
+                opacity: appSlot.launching ? pulse : (appSlot.allMinimized ? 0.65 : 1)
+                scale: appSlot.lifted ? 1.15 : (appSlot.pressed ? 0.88 : (appSlot.hovered ? 1.1 : 1))
+
+                Behavior on scale {
+                  NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+                }
+                Behavior on opacity {
+                  enabled: !appSlot.launching
+                  NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+                }
+
+                function revealIcon() {
+                  if (currentImg.status !== Image.Loading && prevImg.source.toString() !== "") iconFadeIn.restart()
+                }
+
+                onIconUrlChanged: {
+                  iconFadeIn.stop()
+                  if (currentImg.status === Image.Ready) prevImg.source = currentImg.source
+                  currentImg.opacity = prevImg.source.toString() !== "" ? 0 : 1
+                  currentImg.source = iconContainer.iconUrl
+                  iconContainer.revealIcon()
+                }
+                Component.onCompleted: currentImg.source = iconContainer.iconUrl
+
+                Image {
+                  id: prevImg
+                  anchors.fill: parent
+                  sourceSize: currentImg.sourceSize
+                  fillMode: Image.PreserveAspectFit
+                  asynchronous: true
+                  smooth: true
+                  mipmap: true
+                }
+
+                Image {
+                  id: currentImg
+                  anchors.fill: parent
+                  sourceSize: Qt.size(root.iconSize * 2, root.iconSize * 2)
+                  fillMode: Image.PreserveAspectFit
+                  asynchronous: true
+                  smooth: true
+                  mipmap: true
+                  onStatusChanged: iconContainer.revealIcon()
+                }
+
+                NumberAnimation {
+                  id: iconFadeIn
+                  target: currentImg
+                  property: "opacity"
+                  to: 1
+                  duration: Style.duration(220)
+                  easing.type: Easing.OutCubic
+                  onFinished: prevImg.source = ""
+                }
+
+                SequentialAnimation {
+                  running: appSlot.launching && !Style.reduceMotion
+                  loops: Animation.Infinite
+                  onRunningChanged: if (!running) iconContainer.pulse = 1
+
+                  NumberAnimation { target: iconContainer; property: "pulse"; from: 1; to: 0.55; duration: Style.duration(480); easing.type: Easing.InOutSine }
+                  NumberAnimation { target: iconContainer; property: "pulse"; to: 1; duration: Style.duration(480); easing.type: Easing.InOutSine }
+                }
+              }
+
+              Rectangle {
+                id: runningDot
+                visible: appSlot.running
+                readonly property real longLen: appSlot.focused ? Style.space(10) : Style.space(4)
+                readonly property real shortLen: Math.max(2, Style.space(2))
+
+                width: root.vertical ? shortLen : longLen
+                height: root.vertical ? longLen : shortLen
+                radius: shortLen / 2
+                x: root.vertical
+                  ? (root.bar && root.bar.position === "right" ? parent.width - width - Style.space(2) : Style.space(2))
+                  : Math.round((parent.width - width) / 2)
+                y: root.vertical
+                  ? Math.round((parent.height - height) / 2)
+                  : parent.height - height - Style.space(2)
+                color: appSlot.focused
+                  ? Commons.Color.accent
+                  : (appSlot.allMinimized ? Util.alpha(root.barForeground, 0.35) : Util.alpha(root.barForeground, 0.65))
+
+                Behavior on width {
+                  enabled: !root.vertical
+                  NumberAnimation { duration: Style.duration(160); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+                }
+                Behavior on height {
+                  enabled: root.vertical
+                  NumberAnimation { duration: Style.duration(160); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+                }
+                Behavior on color {
+                  ColorAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic }
+                }
+              }
+            }
+
+            MouseArea {
+              id: slotMouse
+              anchors.fill: parent
+              enabled: appSlot.inViewport
+              hoverEnabled: true
+              preventStealing: true
+              acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+              cursorShape: appSlot.lifted ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+              onEntered: {
+                if (root.bar && !root.menuOpen && !root.dragging && !root.scrollbarDragging && root.insertIndex < 0 && typeof root.bar.showTooltip === "function")
+                  root.bar.showTooltip(appSlot, appSlot.displayName)
+              }
+              onExited: {
+                if (root.bar && typeof root.bar.hideTooltip === "function")
+                  root.bar.hideTooltip(appSlot)
+              }
+              onPressed: function(mouse) {
+                if (!appSlot.pointerInViewport(mouse)) {
+                  mouse.accepted = false
+                  return
+                }
+                appSlot.dragged = false
+                if (mouse.button === Qt.LeftButton) appSlot.pressPoint = appSlot.contentPoint(mouse)
+              }
+              onPositionChanged: function(mouse) {
+                if (!(pressedButtons & Qt.LeftButton)) return
+                const pt = appSlot.contentPoint(mouse)
+                const delta = root.vertical ? (pt.y - appSlot.pressPoint.y) : (pt.x - appSlot.pressPoint.x)
+                if (Math.hypot(pt.x - appSlot.pressPoint.x, pt.y - appSlot.pressPoint.y) > Style.space(4)) appSlot.dragged = true
+                if (!root.dragging) {
+                  if (Math.abs(delta) < Style.space(6)) return
+                  root.close()
+                  if (root.bar && typeof root.bar.hideTooltip === "function") root.bar.hideTooltip(appSlot)
+                  root.dropIndex = appSlot.index
+                  root.dragIndex = appSlot.index
+                }
+                if (!appSlot.lifted) return
+                const vp = appSlot.mapToItem(appsViewport, mouse.x, mouse.y)
+                root.updateEdgeScroll(root.vertical ? vp.y : vp.x)
+                const minOffset = -appSlot.index * root.slotAlong - root.slotAlong * 0.25
+                const maxOffset = (appRepeater.count - 1 - appSlot.index) * root.slotAlong + root.slotAlong * 0.25
+                root.dragOffset = Math.max(minOffset, Math.min(maxOffset, delta))
+                root.dropIndex = DockLogic.dropIndex(appSlot.index, delta, root.slotAlong, appRepeater.count)
+              }
+              onReleased: function(mouse) {
+                if (!appSlot.lifted) return
+                root.dropPoint = appSlot.mapToItem(dockStrip, mouse.x, mouse.y)
+                const from = root.dragIndex
+                const to = root.dropIndex
+                appSlot.dragged = true
+                root.endDrag()
+                root.moveItem(from, to)
+              }
+              onCanceled: {
+                if (appSlot.lifted) root.endDrag()
+              }
+              onClicked: function(mouse) {
+                if (appSlot.dragged) {
+                  appSlot.dragged = false
+                  return
+                }
+                if (!appSlot.pointerInViewport(mouse)) return
+                appSlot.triggerPress(mouse.button)
+              }
+            }
+          }
+        }
+      }
+      }
+
+      // Hover-revealed overlay scrollbar (never changes bar height/thickness).
+      Item {
+        id: scrollbarOverlay
+        z: 10
+        visible: root.scrollable
+        opacity: root.scrollable && (root.dockHovered || root.scrollbarDragging) ? 1 : 0
+
+        readonly property int hitDepth: Math.max(8, Style.space(8))
+        readonly property int trackThickness: Math.max(3, Style.space(3))
+        readonly property int trackInset: Style.space(4)
+        readonly property real trackLength: Math.max(0, (root.vertical ? parent.height : parent.width) - trackInset * 2)
+        readonly property var geom: DockLogic.scrollbarGeometry(
+          root.scrollOffset,
+          root.appsContentExtent,
+          root.appsViewportExtent,
+          trackLength,
+          Style.space(22)
+        )
+
+        x: root.vertical
+          ? (root.bar && root.bar.position === "right" ? 0 : parent.width - hitDepth)
+          : 0
+        y: 0
+        width: root.vertical ? hitDepth : parent.width
+        height: root.vertical ? parent.height : hitDepth
+
+        Behavior on opacity {
+          NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+        }
+
+        Rectangle {
+          id: scrollbarTrack
+          x: root.vertical
+            ? (root.bar && root.bar.position === "right" ? 1 : parent.width - width - 1)
+            : scrollbarOverlay.trackInset
+          y: root.vertical
+            ? scrollbarOverlay.trackInset
+            : 1
+          width: root.vertical ? scrollbarOverlay.trackThickness : scrollbarOverlay.trackLength
+          height: root.vertical ? scrollbarOverlay.trackLength : scrollbarOverlay.trackThickness
+          radius: scrollbarOverlay.trackThickness / 2
+          color: Util.alpha(root.barForeground, scrollbarMouse.containsMouse || root.scrollbarDragging ? 0.24 : 0.14)
+
+          Behavior on color {
+            ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+          }
+
+          Rectangle {
+            id: scrollbarThumb
+            x: root.vertical ? 0 : scrollbarOverlay.geom.thumbPos
+            y: root.vertical ? scrollbarOverlay.geom.thumbPos : 0
+            width: root.vertical ? parent.width : scrollbarOverlay.geom.thumbLength
+            height: root.vertical ? scrollbarOverlay.geom.thumbLength : parent.height
+            radius: scrollbarOverlay.trackThickness / 2
+            color: root.scrollbarDragging
+              ? Commons.Color.accent
+              : (scrollbarMouse.containsMouse ? Util.alpha(Commons.Color.accent, 0.88) : Util.alpha(root.barForeground, 0.68))
 
             Behavior on color {
               ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
             }
           }
+        }
 
-          Item {
-            id: iconContainer
-            property real pulse: 1
-            property url iconUrl: appSlot.modelData ? root.iconFor(appSlot.modelData) : ""
+        MouseArea {
+          id: scrollbarMouse
+          anchors.fill: parent
+          enabled: root.scrollable && (root.dockHovered || root.scrollbarDragging)
+          hoverEnabled: true
+          preventStealing: true
+          acceptedButtons: Qt.LeftButton
+          cursorShape: root.scrollbarDragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
 
-            width: root.iconSize
-            height: root.iconSize
-            x: Math.round((parent.width - width) / 2)
-            y: root.vertical
-              ? Math.round((parent.height - height) / 2)
-              : Math.round((parent.height - height) / 2) - Style.space(1)
+          property real grabOffset: 0
 
-            opacity: appSlot.launching ? pulse : (appSlot.allMinimized ? 0.65 : 1)
-            scale: appSlot.pressed ? 0.88 : (appSlot.hovered ? 1.1 : 1)
-
-            Behavior on scale {
-              NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+          onPressed: function(mouse) {
+            if (root.bar && typeof root.bar.clearTooltip === "function") root.bar.clearTooltip()
+            if (root.menuOpen) root.close()
+            const g = scrollbarOverlay.geom
+            const pos = (root.vertical ? mouse.y : mouse.x) - scrollbarOverlay.trackInset
+            if (pos >= g.thumbPos && pos <= g.thumbPos + g.thumbLength) {
+              grabOffset = pos - g.thumbPos
+            } else {
+              grabOffset = g.thumbLength / 2
+              root.setScrollImmediate(DockLogic.scrollOffsetFromThumb(pos - grabOffset, g.maxThumbTravel, g.maxScroll))
             }
-            Behavior on opacity {
-              enabled: !appSlot.launching
-              NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
-            }
-
-            function revealIcon() {
-              if (currentImg.status !== Image.Loading && prevImg.source.toString() !== "") iconFadeIn.restart()
-            }
-
-            onIconUrlChanged: {
-              iconFadeIn.stop()
-              if (currentImg.status === Image.Ready) prevImg.source = currentImg.source
-              currentImg.opacity = prevImg.source.toString() !== "" ? 0 : 1
-              currentImg.source = iconContainer.iconUrl
-              iconContainer.revealIcon()
-            }
-            Component.onCompleted: currentImg.source = iconContainer.iconUrl
-
-            Image {
-              id: prevImg
-              anchors.fill: parent
-              sourceSize: currentImg.sourceSize
-              fillMode: Image.PreserveAspectFit
-              asynchronous: true
-              smooth: true
-              mipmap: true
-            }
-
-            Image {
-              id: currentImg
-              anchors.fill: parent
-              sourceSize: Qt.size(root.iconSize * 2, root.iconSize * 2)
-              fillMode: Image.PreserveAspectFit
-              asynchronous: true
-              smooth: true
-              mipmap: true
-              onStatusChanged: iconContainer.revealIcon()
-            }
-
-            NumberAnimation {
-              id: iconFadeIn
-              target: currentImg
-              property: "opacity"
-              to: 1
-              duration: Style.duration(220)
-              easing.type: Easing.OutCubic
-              onFinished: prevImg.source = ""
-            }
-
-            SequentialAnimation {
-              running: appSlot.launching && !Style.reduceMotion
-              loops: Animation.Infinite
-              onRunningChanged: if (!running) iconContainer.pulse = 1
-
-              NumberAnimation { target: iconContainer; property: "pulse"; from: 1; to: 0.55; duration: Style.duration(480); easing.type: Easing.InOutSine }
-              NumberAnimation { target: iconContainer; property: "pulse"; to: 1; duration: Style.duration(480); easing.type: Easing.InOutSine }
-            }
+            root.scrollbarDragging = true
           }
-
-          Rectangle {
-            id: runningDot
-            visible: appSlot.running
-            readonly property real longLen: appSlot.focused ? Style.space(10) : Style.space(4)
-            readonly property real shortLen: Math.max(2, Style.space(2))
-
-            width: root.vertical ? shortLen : longLen
-            height: root.vertical ? longLen : shortLen
-            radius: shortLen / 2
-            x: root.vertical
-              ? (root.bar && root.bar.position === "right" ? parent.width - width - Style.space(2) : Style.space(2))
-              : Math.round((parent.width - width) / 2)
-            y: root.vertical
-              ? Math.round((parent.height - height) / 2)
-              : parent.height - height - Style.space(2)
-            color: appSlot.focused
-              ? Commons.Color.accent
-              : (appSlot.allMinimized ? Util.alpha(root.barForeground, 0.35) : Util.alpha(root.barForeground, 0.65))
-
-            Behavior on width {
-              enabled: !root.vertical
-              NumberAnimation { duration: Style.duration(160); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
-            }
-            Behavior on height {
-              enabled: root.vertical
-              NumberAnimation { duration: Style.duration(160); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
-            }
-            Behavior on color {
-              ColorAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic }
-            }
+          onPositionChanged: function(mouse) {
+            if (!root.scrollbarDragging) return
+            const g = scrollbarOverlay.geom
+            const pos = (root.vertical ? mouse.y : mouse.x) - scrollbarOverlay.trackInset
+            root.setScrollImmediate(DockLogic.scrollOffsetFromThumb(pos - grabOffset, g.maxThumbTravel, g.maxScroll))
           }
-
-          MouseArea {
-            id: slotMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
-            cursorShape: Qt.PointingHandCursor
-            onEntered: {
-              if (root.bar && !root.menuOpen && typeof root.bar.showTooltip === "function")
-                root.bar.showTooltip(appSlot, appSlot.displayName)
-            }
-            onExited: {
-              if (root.bar && typeof root.bar.hideTooltip === "function")
-                root.bar.hideTooltip(appSlot)
-            }
-            onClicked: function(mouse) {
-              appSlot.triggerPress(mouse.button)
-            }
+          onReleased: root.scrollbarDragging = false
+          onCanceled: root.scrollbarDragging = false
+          onWheel: function(wheel) {
+            wheel.accepted = root.scrollByWheel(wheel)
           }
         }
       }

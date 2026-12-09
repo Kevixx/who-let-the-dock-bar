@@ -6,13 +6,14 @@ A floating pill status bar for **Omarchy 4.5 / 4.6+** with a merged app dock, sm
 
 ## Features
 
-- **Merged Bar + App Dock (all in one plugin):** Pinned and running apps plus Omarchy's Apps grid button are built directly into the bar (no separate dock plugin needed), synced with Omarchy's native `dock.pinned` list (`omarchy dock pin` / `unpin`) and right-click app menus (New Window, Keep/Remove from Dock, Reorder, Quit). Toggle **Merge App Dock into Bar** in the Settings panel to enable or disable the merged dock.
+- **Merged Bar + App Dock (all in one plugin):** Pinned and running apps plus Omarchy's Apps grid button are built directly into the bar (no separate dock plugin needed), synced with Omarchy's native `dock.pinned` list (`omarchy dock pin` / `unpin`) and right-click app menus (New Window, Keep/Remove from Dock, Reorder, Quit). Toggling **Merge App Dock into Bar** in the Settings panel automatically hides Omarchy's standalone floating dock when merged and restores it when unmerged.
 - **Floating Pill Styling:** Centered floating bar that adapts smoothly to your active Omarchy theme and bar background (`none` transparent, `glassy`, or `opaque`).
 - **Live Visual Customization Panel:** Adjust settings with immediate live preview (no restart needed):
   - **Height** (`24–56 px`)
   - **Length Mode** (`Auto Fit`, `Custom %`, or `Full Width`)
   - **Edge Offset** (`0–32 px` floating gap from screen edge)
   - **Corner Radius** (`Pill`, `Custom px`, or `Sharp`)
+  - **Background Opacity** (`Auto` following your Omarchy Clear/Glassy/Opaque style, or custom `0–100%` without dimming bar icons/text)
   - **Section Gap & End Padding**
   - **Overlay vs. Exclusive Zone** (let windows extend behind the pill or reserve bar space)
   - **Dock Placement** (`Left`, `Center L`, `Center R`, or `Right`), icon scale, running apps toggle, and Apps button toggle
@@ -37,6 +38,8 @@ A floating pill status bar for **Omarchy 4.5 / 4.6+** with a merged app dock, sm
 omarchy plugin add https://github.com/kevixx/who-let-the-dock-bar --enable
 ```
 
+On first load, the draggable **Who Let The Dock Bar** settings icon (`󰘮`) is placed in the right section of your bar so you can drag it anywhere between navbar icons, move it into the tray drawer, drag it off the bar, or toggle it back on from the Settings panel.
+
 If you want to hide the standalone Omarchy dock now that it is merged into the bar:
 
 ```bash
@@ -58,7 +61,7 @@ omarchy bar use io.github.kevixx.who-let-the-dock-bar
 
 Open the live Settings panel in any of three ways:
 
-1. Click the **sliders icon** (`󰘮`) at the end of the bar.
+1. Click the draggable **Who Let The Dock Bar** sliders icon (`󰘮`) wherever you placed it on the bar (or drag it between other navbar icons, into the tray, or off the bar).
 2. **Right-click empty space** anywhere on the bar.
 3. Run via IPC (or bind to a hotkey):
    ```bash
@@ -70,6 +73,9 @@ Open the live Settings panel in any of three ways:
 - **Drag empty bar space** to move the bar between top, bottom, left, and right edges.
 - **Double-click empty bar space** to cycle background style (`none` → `glassy` → `opaque`).
 - **Left-click an app icon** to launch or focus/cycle its windows (restores minimized windows automatically).
+- **Drag an app icon along the dock** to reorder pinned apps (dragging an unpinned running app pins it in place).
+- **Scroll overflowing dock apps** without changing bar height: when many apps are pinned or open, clipped edges softly fade out instead of cutting off sharply, and hovering the dock lets you scroll with the mouse wheel/touchpad or drag the sleek hover scrollbar (the 3×3 Apps button stays pinned in place).
+- **Drag an app from the bar's Apps grid** (click the 3×3 Apps button in the bar, or run `omarchy-shell io.github.kevixx.who-let-the-dock-bar apps`) straight onto the bar to pin it at that exact slot. *(Note: Omarchy's built-in `omarchy.dock apps` grid is owned by the standalone dock service and only accepts drops on the standalone dock.)*
 - **Middle-click an app icon** to launch a new window.
 - **Right-click an app icon** to pin/unpin, reorder, open a new window, or quit.
 
@@ -99,10 +105,10 @@ All customization options are stored in `~/.config/omarchy/who-let-the-dock-bar.
   "offset": 4,
   "cornerMode": "pill",
   "cornerRadius": 12,
+  "backgroundOpacity": -1,
   "sectionGap": 10,
   "endPadding": 8,
   "reserveSpace": false,
-  "showSettingsButton": true,
   "slideAnimation": true,
   "slideDuration": 200,
   "fadeOnHide": true,
@@ -110,7 +116,8 @@ All customization options are stored in `~/.config/omarchy/who-let-the-dock-bar.
   "dockSection": "left",
   "dockIconScale": 0.62,
   "dockShowRunning": true,
-  "dockShowAppsButton": true
+  "dockShowAppsButton": true,
+  "standaloneDockVisibility": "first-app"
 }
 ```
 

@@ -7,10 +7,19 @@
   "description": "Floating pill status bar with a built-in merged app dock, smooth show/hide slide animations, live visual customization, and shortcut setup",
   "kinds": [
     "bar",
-    "panel"
+    "panel",
+    "bar-widget"
   ],
   "entryPoints": {
     "bar": "Bar.qml",
-    "panel": "SettingsPanel.qml"
+    "panel": "SettingsPanel.qml",
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Who Let The Dock Bar",
+    "description": "Opens live customization settings for Who Let The Dock Bar",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
   }
 }

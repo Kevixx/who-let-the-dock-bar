@@ -30,6 +30,9 @@
   "cornerMode.custom": "Custom",
   "cornerMode.sharp": "Sharp",
   "cornerRadius": "Corner Radius",
+  "backgroundOpacity": "Background Opacity",
+  "backgroundOpacityAuto": "Auto (%1%)",
+  "backgroundOpacityReset": "Auto",
   "sectionGap": "Section Gap",
   "endPadding": "End Padding",
   "reserveSpace": "Reserve Window Space",
@@ -40,6 +43,7 @@
   "fadeOnHide": "Fade While Sliding",
   "testAnimation": "Preview Hide / Show",
   "dockEnabled": "Merge App Dock into Bar",
+  "dockEnabledHint": "Automatically hides Omarchy's floating dock when merged and restores it when unmerged",
   "dockSection": "Dock Placement",
   "dockSection.left": "Left",
   "dockSection.centerBegin": "Center L",
@@ -69,5 +73,10 @@
   "moveRight": "Move Right",
   "moveUp": "Move Up",
   "moveDown": "Move Down",
-  "quit": "Quit"
+  "quit": "Quit",
+  "searchApps": "Search apps…",
+  "noAppsMatch": "No apps match \"%1\"",
+  "open": "Open",
+  "uninstall": "Uninstall",
+  "uninstallConfirm": "Uninstall %1?"
 }

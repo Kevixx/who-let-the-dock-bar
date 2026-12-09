@@ -38,8 +38,14 @@ Item {
 
   readonly property string home: Quickshell.env("HOME")
   readonly property string configPath: home + "/.config/omarchy/" + ConfigStore.CONFIG_FILENAME
+  readonly property string shellConfigPath: home + "/.config/omarchy/shell.json"
   readonly property string bindingsPath: home + "/.config/hypr/bindings.lua"
   readonly property string barPosition: root.shell && root.shell.bar ? String(root.shell.bar.position || "bottom") : "bottom"
+  property string shellDockVisibility: "first-app"
+  property string shellBarBackground: "none"
+  property bool settingsWidgetInBar: false
+  readonly property int autoBackgroundOpacity: shellBarBackground === "opaque" ? 100 : (shellBarBackground === "glassy" ? 35 : 0)
+  readonly property int effectiveBackgroundOpacity: root.cfg.backgroundOpacity >= 0 ? root.cfg.backgroundOpacity : root.autoBackgroundOpacity
 
   Commons.Translations {
     id: strings
@@ -54,6 +60,69 @@ Item {
     printErrors: false
     onLoaded: root.cfg = ConfigStore.parseJson(text())
     onLoadFailed: root.cfg = ConfigStore.defaults()
+    onFileChanged: reload()
+  }
+
+  function parseStandaloneDockVisibility(raw) {
+    try {
+      const parsed = JSON.parse(String(raw || ""))
+      const dock = parsed && parsed.dock && typeof parsed.dock === "object" ? parsed.dock : null
+      if (!dock) return "first-app"
+      const vis = String(dock.visibility || "")
+      if (vis === "always" || vis === "first-app" || vis === "hidden" || vis === "off") return vis
+      return dock.autohide === true ? "hidden" : "first-app"
+    } catch (e) {
+      return "first-app"
+    }
+  }
+
+  function parseSettingsWidgetInBar(raw) {
+    try {
+      const parsed = JSON.parse(String(raw || ""))
+      const layout = parsed && parsed.bar && typeof parsed.bar.layout === "object" ? parsed.bar.layout : null
+      if (!layout) return false
+      const sections = ["left", "centerBegin", "center", "centerEnd", "right", "tray"]
+      for (let i = 0; i < sections.length; i++) {
+        const entries = layout[sections[i]]
+        if (!Array.isArray(entries)) continue
+        for (let j = 0; j < entries.length; j++) {
+          const entry = entries[j]
+          const id = typeof entry === "string" ? entry : (entry && typeof entry === "object" ? String(entry.id || "") : "")
+          if (id === ConfigStore.PLUGIN_ID) return true
+        }
+      }
+    } catch (e) {}
+    return false
+  }
+
+  function parseBarBackground(raw) {
+    try {
+      const parsed = JSON.parse(String(raw || ""))
+      const bar = parsed && parsed.bar && typeof parsed.bar === "object" ? parsed.bar : null
+      if (!bar) return "none"
+      if (bar.background === "opaque" || bar.background === "glassy" || bar.background === "none") return bar.background
+      return bar.transparent === false ? "opaque" : "none"
+    } catch (e) {
+      return "none"
+    }
+  }
+
+  FileView {
+    id: shellConfigFile
+    path: root.shellConfigPath
+    watchChanges: true
+    printErrors: false
+    onLoaded: {
+      const raw = text()
+      root.shellDockVisibility = root.parseStandaloneDockVisibility(raw)
+      root.shellBarBackground = root.parseBarBackground(raw)
+      root.settingsWidgetInBar = root.parseSettingsWidgetInBar(raw)
+    }
+    onLoadFailed: {
+      root.shellDockVisibility = "first-app"
+      root.shellBarBackground = "none"
+      root.settingsWidgetInBar = false
+    }
     onFileChanged: reload()
   }
 
@@ -143,10 +212,64 @@ Item {
     configFile.setText(ConfigStore.serialize(next))
   }
 
+  function setSettingsWidgetInBar(show) {
+    const nextShow = !!show
+    root.settingsWidgetInBar = nextShow
+    if (!root.shell || typeof root.shell.mutateShellConfig !== "function") return
+    root.shell.mutateShellConfig(function(config) {
+      if (!config || typeof config !== "object") return
+      if (!config.bar || typeof config.bar !== "object") config.bar = {}
+      if (!config.bar.layout || typeof config.bar.layout !== "object") config.bar.layout = {}
+      const sections = ["left", "centerBegin", "center", "centerEnd", "right", "tray"]
+      if (nextShow) {
+        for (let i = 0; i < sections.length; i++) {
+          const entries = config.bar.layout[sections[i]]
+          if (!Array.isArray(entries)) continue
+          for (let j = 0; j < entries.length; j++) {
+            const entry = entries[j]
+            const id = typeof entry === "string" ? entry : (entry && typeof entry === "object" ? String(entry.id || "") : "")
+            if (id === ConfigStore.PLUGIN_ID) return
+          }
+        }
+        if (!Array.isArray(config.bar.layout.right)) config.bar.layout.right = []
+        config.bar.layout.right.push({ id: ConfigStore.PLUGIN_ID })
+        return
+      }
+      for (let i = 0; i < sections.length; i++) {
+        const entries = config.bar.layout[sections[i]]
+        if (!Array.isArray(entries)) continue
+        config.bar.layout[sections[i]] = entries.filter(function(entry) {
+          const id = typeof entry === "string" ? entry : (entry && typeof entry === "object" ? String(entry.id || "") : "")
+          return id !== ConfigStore.PLUGIN_ID
+        })
+      }
+    })
+  }
+
+  function setDockIntegration(enabled) {
+    const nextEnabled = !!enabled
+    const patch = { dockEnabled: nextEnabled }
+    if (nextEnabled && root.shellDockVisibility && root.shellDockVisibility !== "off") {
+      patch.standaloneDockVisibility = root.shellDockVisibility
+    }
+    root.patchConfig(patch)
+    const restoreVis = root.cfg.standaloneDockVisibility || "first-app"
+    Util.execArgv(["omarchy-dock", "visibility", nextEnabled ? "off" : restoreVis])
+  }
+
   function resetDefaults() {
-    const next = ConfigStore.defaults()
+    const wasEnabled = root.cfg.dockEnabled
+    const savedStandalone = root.cfg.standaloneDockVisibility
+    const wasSeeded = root.cfg.settingsWidgetSeeded
+    const next = ConfigStore.withPatch(ConfigStore.defaults(), {
+      standaloneDockVisibility: savedStandalone,
+      settingsWidgetSeeded: wasSeeded
+    })
     root.cfg = next
     configFile.setText(ConfigStore.serialize(next))
+    if (!wasEnabled && next.dockEnabled) {
+      Util.execArgv(["omarchy-dock", "visibility", "off"])
+    }
   }
 
   function setVisibilityMode(mode) {
@@ -257,6 +380,7 @@ Item {
 
   function open(payloadJson) {
     configFile.reload()
+    shellConfigFile.reload()
     bindingsFile.reload()
     root.activeSlider = null
     root.shortcutStatus = ""
@@ -298,44 +422,68 @@ Item {
     required property real maximum
     property real step: 1
     property bool integer: true
+    property string resetText: ""
     readonly property bool unlocked: root.activeSlider === sliderRow
     signal valueEdited(real nextValue)
+    signal resetClicked()
 
     Layout.fillWidth: true
     spacing: Style.space(2)
 
-    Item {
+    RowLayout {
       Layout.fillWidth: true
-      implicitHeight: headerRow.implicitHeight
+      spacing: Style.space(6)
 
-      RowLayout {
-        id: headerRow
-        anchors.fill: parent
-        spacing: Style.space(6)
+      Item {
+        Layout.fillWidth: true
+        implicitHeight: headerRow.implicitHeight
 
-        PlainText {
-          text: sliderRow.label
-          Layout.fillWidth: true
+        RowLayout {
+          id: headerRow
+          anchors.fill: parent
+          spacing: Style.space(6)
+
+          PlainText {
+            text: sliderRow.label
+            Layout.fillWidth: true
+          }
+          PlainText {
+            visible: sliderRow.unlocked
+            text: strings.t("sliderUnlockedHint")
+            color: Util.alpha(Commons.Color.accent, 0.78)
+            font.pixelSize: Style.font.caption
+          }
+          PlainText {
+            text: sliderRow.valueText
+            font.bold: sliderRow.unlocked
+            color: sliderRow.unlocked ? Commons.Color.accent : Util.alpha(Commons.Color.popups.text, 0.72)
+            font.pixelSize: Style.font.caption
+          }
         }
-        PlainText {
-          visible: sliderRow.unlocked
-          text: strings.t("sliderUnlockedHint")
-          color: Util.alpha(Commons.Color.accent, 0.78)
-          font.pixelSize: Style.font.caption
-        }
-        PlainText {
-          text: sliderRow.valueText
-          font.bold: sliderRow.unlocked
-          color: sliderRow.unlocked ? Commons.Color.accent : Util.alpha(Commons.Color.popups.text, 0.72)
-          font.pixelSize: Style.font.caption
+
+        MouseArea {
+          anchors.fill: parent
+          cursorShape: Qt.PointingHandCursor
+          onWheel: function(wheel) { wheel.accepted = false }
+          onClicked: root.activeSlider = sliderRow.unlocked ? null : sliderRow
         }
       }
 
-      MouseArea {
-        anchors.fill: parent
-        cursorShape: Qt.PointingHandCursor
-        onWheel: function(wheel) { wheel.accepted = false }
-        onClicked: root.activeSlider = sliderRow.unlocked ? null : sliderRow
+      PlainText {
+        visible: sliderRow.resetText.length > 0
+        text: sliderRow.resetText
+        color: resetMouse.containsMouse ? Commons.Color.accent : Util.alpha(Commons.Color.popups.text, 0.56)
+        font.pixelSize: Style.font.caption
+        font.underline: resetMouse.containsMouse
+
+        MouseArea {
+          id: resetMouse
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onWheel: function(wheel) { wheel.accepted = false }
+          onClicked: sliderRow.resetClicked()
+        }
       }
     }
 
@@ -868,10 +1016,24 @@ Item {
             }
 
             SliderRow {
+              label: strings.t("backgroundOpacity")
+              valueText: root.cfg.backgroundOpacity < 0
+                ? strings.t("backgroundOpacityAuto").arg(Commons.I18n.formatNumber(root.autoBackgroundOpacity))
+                : (Commons.I18n.formatNumber(root.cfg.backgroundOpacity) + "%")
+              value: root.effectiveBackgroundOpacity
+              minimum: 0
+              maximum: 100
+              step: 1
+              resetText: root.cfg.backgroundOpacity >= 0 ? strings.t("backgroundOpacityReset") : ""
+              onValueEdited: function(v) { root.patchConfig({ backgroundOpacity: Math.round(v) }) }
+              onResetClicked: root.patchConfig({ backgroundOpacity: -1 })
+            }
+
+            SliderRow {
               label: strings.t("sectionGap")
               valueText: Commons.I18n.formatNumber(root.cfg.sectionGap) + " px"
               value: root.cfg.sectionGap
-              minimum: 4
+              minimum: 0
               maximum: 32
               step: 1
               onValueEdited: function(v) { root.patchConfig({ sectionGap: Math.round(v) }) }
@@ -896,8 +1058,8 @@ Item {
 
             ToggleRow {
               label: strings.t("showSettingsButton")
-              checked: root.cfg.showSettingsButton
-              onToggled: root.patchConfig({ showSettingsButton: !root.cfg.showSettingsButton })
+              checked: root.settingsWidgetInBar
+              onToggled: root.setSettingsWidgetInBar(!root.settingsWidgetInBar)
             }
 
             PanelSeparator { Layout.fillWidth: true }
@@ -911,8 +1073,9 @@ Item {
 
             ToggleRow {
               label: strings.t("dockEnabled")
+              hint: strings.t("dockEnabledHint")
               checked: root.cfg.dockEnabled
-              onToggled: root.patchConfig({ dockEnabled: !root.cfg.dockEnabled })
+              onToggled: root.setDockIntegration(!root.cfg.dockEnabled)
             }
 
             ColumnLayout {
@@ -961,7 +1124,7 @@ Item {
               onToggled: root.patchConfig({ dockShowAppsButton: !root.cfg.dockShowAppsButton })
             }
 
-            Item { height: Style.space(4) }
+            Item { Layout.preferredHeight: Style.space(4) }
           }
         }
       }

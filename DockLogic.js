@@ -161,6 +161,72 @@ function pinsInOrder(order, pinned, allPinned) {
   return result
 }
 
+// Target slot index while dragging an existing icon along the dock strip.
+function dropIndex(fromIndex, offset, slotSize, count) {
+  if (count <= 0 || !(slotSize > 0)) return fromIndex
+  var target = fromIndex + Math.round(offset / slotSize)
+  return Math.max(0, Math.min(count - 1, target))
+}
+
+// Target insertion index while dragging an external app from the Apps grid.
+// Hysteresis-stable: while a gap is open at `currentInsertIndex`, hovering
+// anywhere inside that opened slot keeps the same index without oscillating.
+function externalInsertIndex(along, first, slotSize, count, currentInsertIndex) {
+  if (count <= 0 || !(slotSize > 0)) return 0
+  var current = typeof currentInsertIndex === "number" ? currentInsertIndex : -1
+  var idx
+  if (current >= 0 && current <= count) {
+    var gapStart = first + current * slotSize
+    var gapEnd = gapStart + slotSize
+    if (along >= gapStart && along <= gapEnd) return current
+    if (along < gapStart) idx = Math.round((along - first) / slotSize)
+    else idx = Math.round((along - first - slotSize) / slotSize)
+  } else {
+    idx = Math.round((along - first) / slotSize)
+  }
+  return Math.max(0, Math.min(count, idx))
+}
+
+function clampScroll(offset, contentExtent, viewportExtent) {
+  var maxScroll = Math.max(0, Number(contentExtent || 0) - Number(viewportExtent || 0))
+  var value = Number(offset || 0)
+  if (!isFinite(value) || value < 0) return 0
+  if (value > maxScroll) return maxScroll
+  return value
+}
+
+function scrollbarGeometry(scrollOffset, contentExtent, viewportExtent, trackLength, minThumbLength) {
+  var content = Math.max(0, Number(contentExtent || 0))
+  var viewport = Math.max(0, Number(viewportExtent || 0))
+  var maxScroll = Math.max(0, content - viewport)
+  var scrollable = maxScroll > 1 && content > 0 && viewport > 0
+  var track = Math.max(0, Number(trackLength || 0))
+  var minThumb = Math.max(8, Number(minThumbLength || 20))
+  if (!scrollable || track <= 0) {
+    return { scrollable: false, maxScroll: 0, thumbLength: 0, thumbPos: 0, maxThumbTravel: 0 }
+  }
+  var ratio = Math.min(1, viewport / content)
+  var thumbLength = Math.min(track, Math.max(minThumb, Math.round(track * ratio)))
+  var maxThumbTravel = Math.max(0, track - thumbLength)
+  var clamped = clampScroll(scrollOffset, content, viewport)
+  var thumbPos = maxThumbTravel > 0 ? Math.round((clamped / maxScroll) * maxThumbTravel) : 0
+  return {
+    scrollable: true,
+    maxScroll: maxScroll,
+    thumbLength: thumbLength,
+    thumbPos: thumbPos,
+    maxThumbTravel: maxThumbTravel
+  }
+}
+
+function scrollOffsetFromThumb(thumbPos, maxThumbTravel, maxScroll) {
+  var travel = Number(maxThumbTravel || 0)
+  var limit = Math.max(0, Number(maxScroll || 0))
+  if (!(travel > 0) || !(limit > 0)) return 0
+  var clampedPos = Math.max(0, Math.min(travel, Number(thumbPos || 0)))
+  return (clampedPos / travel) * limit
+}
+
 function pickWindow(windows, workspaceId) {
   var list = windows || []
   if (list.length === 0) return -1

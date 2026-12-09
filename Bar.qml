@@ -120,11 +120,22 @@ Item {
   readonly property bool consoleFading: consoleBlendAnimation.running || consoleBlend !== (consoleShown ? 1 : 0)
 
   // Alpha is mixed too, so translucent theme text stays translucent.
-  property color barForeground: useTransparentForeground ? Util.mix(transparentForeground, themeForeground, consoleBlend) : themeForeground
+  // If the user applies a custom opaque/semi-opaque pill over a clear bar,
+  // switch back to themeForeground once the pill background dominates.
+  readonly property bool effectiveTransparentForeground: useTransparentForeground && (!customBackgroundOpacity || pillBackgroundAlpha < 0.35)
+  property color barForeground: effectiveTransparentForeground ? Util.mix(transparentForeground, themeForeground, consoleBlend) : themeForeground
   property bool foregroundAnimationWanted: true
   readonly property bool foregroundAnimationEnabled: foregroundAnimationWanted && !consoleFading
   property color background: Commons.Color.bar.background
   readonly property color glassBackground: Qt.rgba(background.r, background.g, background.b, Math.min(background.a, 0.35))
+  readonly property int configuredBackgroundOpacity: Number(dockBarConfig.backgroundOpacity !== undefined ? dockBarConfig.backgroundOpacity : -1)
+  readonly property bool customBackgroundOpacity: configuredBackgroundOpacity >= 0
+  readonly property real pillBackgroundAlpha: customBackgroundOpacity
+    ? Math.max(0, Math.min(1, configuredBackgroundOpacity / 100))
+    : (transparent ? 0 : (glassy ? Math.min(background.a, 0.35) : background.a))
+  readonly property color pillBackgroundColor: pillBackgroundAlpha <= 0
+    ? "transparent"
+    : Qt.rgba(background.r, background.g, background.b, pillBackgroundAlpha)
   property color urgent: Commons.Color.bar.active
 
   // A theme change cross-fades the bar's colors. Cycling the background
@@ -284,7 +295,12 @@ Item {
     api.vertical = Qt.binding(function() { return root.vertical })
     api.barHidden = Qt.binding(function() { return root.barHidden })
     api.sessionLocked = Qt.binding(function() { return root.sessionLocked })
-    api.barSize = Qt.binding(function() { return root.barSize })
+    var compactVerticalWorkspace = root.canonicalWidgetId(api.moduleName) === "omarchy.workspaces"
+    api.barSize = Qt.binding(function() {
+      return compactVerticalWorkspace && root.vertical
+        ? Math.min(root.barSize, Style.bar.iconSlot)
+        : root.barSize
+    })
     api.transparent = Qt.binding(function() { return root.transparent })
     api.foregroundAnimationEnabled = Qt.binding(function() { return root.foregroundAnimationEnabled })
     api.traySectionDragActive = Qt.binding(function() { return root.traySectionDragActive })
@@ -396,7 +412,12 @@ Item {
     if (!key) return null
 
     var pluginShell = null
-    if (registered && root.shell && typeof root.shell.pluginShellForId === "function") {
+    if (root.canonicalWidgetId(moduleName) === ConfigStore.PLUGIN_ID && root.shell) {
+      // Our bundled BarWidget.qml uses this plugin's already-scoped shell facade
+      // because PluginRegistry.findEntryLocation returns "bar-option" rather than
+      // "bar" while this plugin is active as the bar.
+      pluginShell = root.shell
+    } else if (registered && root.shell && typeof root.shell.pluginShellForId === "function") {
       // Only the trusted built-in bar receives ShellRoot and can request a
       // service-capable facade for the widget it is instantiating.
       pluginShell = root.shell.pluginShellForId(moduleName)
@@ -758,12 +779,47 @@ Item {
 
   // Live customization store (~/.config/omarchy/who-let-the-dock-bar.json).
   property var dockBarConfig: ConfigStore.defaults()
+  property bool dockBarConfigLoaded: false
+  property bool legacyHideSettingsButton: false
+  property bool settingsWidgetSeedAttempted: false
   readonly property string dockBarConfigPath: omarchyConfigDir + "/" + ConfigStore.CONFIG_FILENAME
 
-  Commons.Translations {
-    id: dockBarStrings
-    directory: Qt.resolvedUrl("i18n")
+  function maybeSeedSettingsWidget() {
+    if (root.settingsWidgetSeedAttempted || !root.dockBarConfigLoaded) return
+    if (root.dockBarConfig && root.dockBarConfig.settingsWidgetSeeded) {
+      root.settingsWidgetSeedAttempted = true
+      return
+    }
+    if (!root.shell || typeof root.shell.mutateShellConfig !== "function") return
+    if (!root.barConfig || !Util.isPlainObject(root.barConfig.layout)) return
+
+    root.settingsWidgetSeedAttempted = true
+    const shouldInsert = !root.legacyHideSettingsButton
+    if (shouldInsert) {
+      root.shell.mutateShellConfig(function(config) {
+        if (!config || typeof config !== "object") return
+        if (!Util.isPlainObject(config.bar)) config.bar = {}
+        if (!Util.isPlainObject(config.bar.layout)) config.bar.layout = {}
+        const sections = ["left", "centerBegin", "center", "centerEnd", "right", "tray"]
+        for (let i = 0; i < sections.length; i++) {
+          const entries = config.bar.layout[sections[i]]
+          if (!Array.isArray(entries)) continue
+          for (let j = 0; j < entries.length; j++) {
+            const entry = entries[j]
+            const id = typeof entry === "string" ? entry : (entry && typeof entry === "object" ? String(entry.id || "") : "")
+            if (id === ConfigStore.PLUGIN_ID) return
+          }
+        }
+        if (!Array.isArray(config.bar.layout.right)) config.bar.layout.right = []
+        config.bar.layout.right.push({ id: ConfigStore.PLUGIN_ID })
+      })
+    }
+    const nextCfg = ConfigStore.withPatch(root.dockBarConfig, { settingsWidgetSeeded: true })
+    root.dockBarConfig = nextCfg
+    dockBarConfigFile.setText(ConfigStore.serialize(nextCfg))
   }
+
+  onShellChanged: Qt.callLater(root.maybeSeedSettingsWidget)
 
   FileView {
     id: dockBarConfigFile
@@ -772,8 +828,23 @@ Item {
     watchChanges: true
     atomicWrites: true
     printErrors: false
-    onLoaded: root.dockBarConfig = ConfigStore.parseJson(text())
-    onLoadFailed: root.dockBarConfig = ConfigStore.defaults()
+    onLoaded: {
+      const rawText = String(text() || "")
+      try {
+        const parsed = JSON.parse(rawText)
+        if (parsed && typeof parsed === "object" && parsed.showSettingsButton === false) {
+          root.legacyHideSettingsButton = true
+        }
+      } catch (e) {}
+      root.dockBarConfig = ConfigStore.parseJson(rawText)
+      root.dockBarConfigLoaded = true
+      Qt.callLater(root.maybeSeedSettingsWidget)
+    }
+    onLoadFailed: {
+      root.dockBarConfig = ConfigStore.defaults()
+      root.dockBarConfigLoaded = true
+      Qt.callLater(root.maybeSeedSettingsWidget)
+    }
     onFileChanged: reload()
   }
 
@@ -801,7 +872,6 @@ Item {
   readonly property int pillEndPadding: Style.space(Number(dockBarConfig.endPadding !== undefined ? dockBarConfig.endPadding : 8))
   readonly property int pillSectionGap: Style.space(Number(dockBarConfig.sectionGap !== undefined ? dockBarConfig.sectionGap : 10))
   readonly property bool reserveSpace: dockBarConfig.reserveSpace === true
-  readonly property bool showSettingsButton: dockBarConfig.showSettingsButton !== false
   readonly property bool slideAnimationEnabled: dockBarConfig.slideAnimation !== false
   readonly property int slideAnimationDuration: Number(dockBarConfig.slideDuration || 200)
   readonly property bool fadeOnHide: dockBarConfig.fadeOnHide !== false
@@ -818,8 +888,9 @@ Item {
   readonly property bool centeredFixedMode: String(dockBarConfig.lengthMode || "auto") !== "auto"
 
   // Extra length along the bar currently hidden inside hover-reveal widgets
-  // (system tray drawer, inactive indicators) so the pill width and sibling
-  // positions stay rock-steady when hovering to uncover hidden icons.
+  // (system tray drawer, inactive indicators) so the pill length, dock size,
+  // and sibling positions stay completely rock-steady on hover with zero resize
+  // or wiggle.
   function hiddenExtentOfItem(item) {
     if (!item || !item.visible) return 0
     if ("drawerExtent" in item && "revealExtent" in item) {
@@ -842,15 +913,16 @@ Item {
     return 0
   }
 
-  // Full synchronous extent of a section along the bar: each widget's current
-  // size plus any hover-hidden room and drag spacers.
+  // Full synchronous extent of a section along the bar: each slot's length
+  // (which already includes any pre-reserved hover-reveal room) plus active
+  // drag spacers.
   function regionTotalExtent(window, region) {
     var total = 0
     var slots = root.moduleSlots
     for (var i = 0; i < slots.length; i++) {
       var slot = slots[i]
       if (!slot || slot.region !== region || !root.sameWindow(slot.window, window)) continue
-      total += (Number(slot.alongLength) || 0) + root.hiddenExtentOfItem(slot.activeItem)
+      total += Number(slot.alongLength) || 0
     }
     var spacers = root.sectionSpacers(region, window)
     for (var j = 0; j < spacers.length; j++) {
@@ -965,7 +1037,10 @@ Item {
   property var widgetMemo: ({})
   readonly property var layoutWidgets: BarModel.layoutWidgets(layoutConfig, widgetMemo)
 
-  onBarConfigChanged: applyBarConfig()
+  onBarConfigChanged: {
+    applyBarConfig()
+    Qt.callLater(root.maybeSeedSettingsWidget)
+  }
 
   function layoutEntries(region) {
     var serial = barConfigSerial
@@ -1955,6 +2030,65 @@ Item {
         moduleSlots.some(slot => slot && slot.visible && slot.widgetWidth > 0 && slot.widgetHeight > 0))
   }
 
+  function toggleAppGrid() {
+    barAppGrid.toggle()
+  }
+
+  ShellIpc {
+    target: ConfigStore.PLUGIN_ID
+
+    function apps(): void {
+      barAppGrid.toggle()
+    }
+  }
+
+  function primaryDock() {
+    var list = panels.instances
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].activeDockStrip) return list[i].activeDockStrip
+    }
+    return null
+  }
+
+  function panelForScreen(screen) {
+    var list = panels.instances
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && root.sameScreen(list[i].screen, screen)) return list[i]
+    }
+    if (list.length === 1 && list[0]) return list[0]
+    return null
+  }
+
+  function moveExternalDrag(screen, x, y, screenWidth, screenHeight) {
+    var target = root.panelForScreen(screen)
+    var list = panels.instances
+    for (var i = 0; i < list.length; i++) {
+      if (!list[i]) continue
+      if (list[i] === target) list[i].moveExternalDrag(x, y, screenWidth, screenHeight)
+      else list[i].endExternalDrag()
+    }
+  }
+
+  function dropExternalDrag(screen, x, y, key, screenWidth, screenHeight) {
+    var target = root.panelForScreen(screen)
+    if (target) target.dropExternalDrag(x, y, key, screenWidth, screenHeight)
+    root.endExternalDrag()
+  }
+
+  function endExternalDrag() {
+    var list = panels.instances
+    for (var i = 0; i < list.length; i++) {
+      if (list[i]) list[i].endExternalDrag()
+    }
+  }
+
+  onDockEnabledChanged: if (!dockEnabled) root.endExternalDrag()
+
+  BarAppGrid {
+    id: barAppGrid
+    bar: root
+  }
+
   Variants {
     id: panels
     model: Quickshell.screens
@@ -2068,14 +2202,89 @@ Item {
     exclusionMode: root.reserveSpace && !root.hoverRevealMode && !root.timedToggleMode && !barSurfaceHidden ? ExclusionMode.Normal : ExclusionMode.Ignore
     exclusiveZone: root.reserveSpace && !root.hoverRevealMode && !root.timedToggleMode && !barSurfaceHidden ? surfaceSpan : 0
 
+    readonly property var activeDockStrip: barContentLoader.item ? barContentLoader.item.dockStrip : null
+    readonly property bool dockDragging: !!(activeDockStrip && activeDockStrip.busy)
+    property bool externalDragHover: false
+
     // sameWindow, not identity: the drag records the QsWindow interface of
     // the slot's window, which is not this PanelWindow object itself.
     readonly property bool dragActive: (root.barDragSource !== null && root.sameWindow(root.barDragWindow, barWindow)) ||
-      (root.barMoveActive && root.sameWindow(root.barMoveWindow, barWindow))
-    readonly property bool interactionBusy: dragActive || root.activePopout !== null || barStripHover.hovered || edgeHotzoneHover.hovered
+      (root.barMoveActive && root.sameWindow(root.barMoveWindow, barWindow)) ||
+      dockDragging
+    readonly property bool interactionBusy: dragActive || externalDragHover || barAppGrid.opened || root.activePopout !== null || barStripHover.hovered || edgeHotzoneHover.hovered
 
     // Hover-reveal state (used when visibilityMode === "hover").
     property bool hoverRevealed: false
+
+    Connections {
+      target: barAppGrid
+      function onOpenedChanged() {
+        if (barAppGrid.opened && root.hoverRevealMode && !root.barHidden) {
+          barWindow.hoverRevealed = true
+        }
+        barWindow.syncAutoHideTimers()
+      }
+    }
+
+    function moveExternalDrag(screenX, screenY, screenWidth, screenHeight) {
+      var dock = barWindow.activeDockStrip
+      if (!dock || !root.dockEnabled || !barWindow.visible || barWindow.underFullscreen) {
+        barWindow.endExternalDrag()
+        return
+      }
+      var fullW = Number(screenWidth) > 0 ? Number(screenWidth) : (screen ? screen.width : barWindow.width)
+      var fullH = Number(screenHeight) > 0 ? Number(screenHeight) : (screen ? screen.height : barWindow.height)
+      var winX = root.position === "right" ? Math.max(0, fullW - barWindow.width) : 0
+      var winY = root.position === "bottom" ? Math.max(0, fullH - barWindow.height) : 0
+
+      var dockPos = dock.mapToItem(null, 0, 0)
+      var localX = screenX - winX - (dockPos.x - barStrip.slideX)
+      var localY = screenY - winY - (dockPos.y - barStrip.slideY)
+
+      var stripPos = barStrip.mapToItem(null, 0, 0)
+      var stripLocalX = screenX - winX - (stripPos.x - barStrip.slideX)
+      var stripLocalY = screenY - winY - (stripPos.y - barStrip.slideY)
+
+      var reach = Math.max(barWindow.thickness * 2.0, Style.space(64))
+      var along = root.vertical ? localY : localX
+      var across = root.vertical ? localX : localY
+      var length = root.vertical ? dock.height : dock.width
+      var depth = root.vertical ? dock.width : dock.height
+      var pad = Math.max(dock.slotAlong * 1.5, Style.space(48))
+      var overDock = along >= -pad && along <= length + pad && across >= -reach && across <= depth + reach
+
+      var stripAlong = root.vertical ? stripLocalY : stripLocalX
+      var stripAcross = root.vertical ? stripLocalX : stripLocalY
+      var stripLength = root.vertical ? barStrip.height : barStrip.width
+      var stripDepth = root.vertical ? barStrip.width : barStrip.height
+      var stripPad = Style.space(24)
+      var overBar = stripAlong >= -stripPad && stripAlong <= stripLength + stripPad && stripAcross >= -reach && stripAcross <= stripDepth + reach
+
+      var near = overDock || overBar
+      barWindow.externalDragHover = near
+      if (near) {
+        if (root.hoverRevealMode && !root.barHidden) barWindow.hoverRevealed = true
+        dock.setExternalInsertAt(localX, localY)
+      } else {
+        dock.clearExternalDrag()
+      }
+    }
+
+    function dropExternalDrag(screenX, screenY, key, screenWidth, screenHeight) {
+      barWindow.moveExternalDrag(screenX, screenY, screenWidth, screenHeight)
+      var dock = barWindow.activeDockStrip
+      if (dock && dock.insertIndex >= 0 && key) {
+        dock.settleShifts()
+        dock.pinAt(key, dock.insertIndex)
+      }
+      barWindow.endExternalDrag()
+    }
+
+    function endExternalDrag() {
+      barWindow.externalDragHover = false
+      var dock = barWindow.activeDockStrip
+      if (dock) dock.clearExternalDrag()
+    }
 
     function syncAutoHideTimers() {
       if (root.hoverRevealMode) {
@@ -2438,17 +2647,17 @@ Item {
       Rectangle {
         anchors.fill: parent
         radius: barStrip.pillRadius
-        color: root.transparent ? "transparent" : (root.glassy ? root.glassBackground : root.background)
+        color: root.pillBackgroundColor
       }
 
-      // Fills a clear or glassy bar with the theme background while the Quake
-      // console is down, along the same blend as the text (consoleBlend), so
-      // the bar settles as the panel lands and clears as it retracts.
+      // Fills a clear or translucent bar with the theme background while the
+      // Quake console is down, along the same blend as the text (consoleBlend),
+      // so the bar settles as the panel lands and clears as it retracts.
       Rectangle {
         anchors.fill: parent
         radius: barStrip.pillRadius
         color: root.background
-        visible: opacity > 0 && (root.transparent || root.glassy)
+        visible: opacity > 0 && root.pillBackgroundAlpha < root.background.a
         opacity: root.consoleBlend
       }
 
@@ -2544,22 +2753,45 @@ Item {
         anchors.fill: parent
         clip: true
 
+        readonly property alias dockStrip: hDock
         readonly property real dockExtent: hDock.hasApps ? hDock.alongExtent : 0
         readonly property bool dockInLeft: root.dockSection === "left"
         readonly property bool dockInCenterBegin: root.dockSection === "centerBegin"
         readonly property bool dockInCenterEnd: root.dockSection === "centerEnd"
         readonly property bool dockInRight: root.dockSection === "right"
-        readonly property real settingsExtent: root.showSettingsButton ? hSettingsBtn.implicitWidth : 0
 
         readonly property real leftWidgetsTotal: root.regionTotalExtent(barWindow, "left")
-        readonly property real leftTotal: leftWidgetsTotal + (dockInLeft ? dockExtent : 0)
         readonly property real centerBeginWidgetsTotal: root.regionTotalExtent(barWindow, "centerBegin")
-        readonly property real centerBeginTotal: centerBeginWidgetsTotal + (dockInCenterBegin ? dockExtent : 0)
         readonly property real centerTotal: root.regionTotalExtent(barWindow, "center")
         readonly property real centerEndWidgetsTotal: root.regionTotalExtent(barWindow, "centerEnd")
-        readonly property real centerEndTotal: centerEndWidgetsTotal + (dockInCenterEnd ? dockExtent : 0)
         readonly property real rightWidgetsTotal: root.regionTotalExtent(barWindow, "right")
-        readonly property real rightTotal: rightWidgetsTotal + (dockInRight ? dockExtent : 0) + settingsExtent
+
+        readonly property real dockAdjacentGap: hDock.hasApps && (
+          (dockInLeft && leftWidgetsTotal > 0)
+          || (dockInCenterBegin && (centerBeginWidgetsTotal > 0 || centerTotal > 0 || centerEndWidgetsTotal > 0))
+          || (dockInCenterEnd && (centerBeginWidgetsTotal > 0 || centerTotal > 0 || centerEndWidgetsTotal > 0))
+          || (dockInRight && rightWidgetsTotal > 0)
+        ) ? Style.space(6) : 0
+
+        readonly property real leftTotal: leftWidgetsTotal + (dockInLeft ? dockExtent + dockAdjacentGap : 0)
+        readonly property real centerBeginTotal: centerBeginWidgetsTotal + (dockInCenterBegin ? dockExtent + dockAdjacentGap : 0)
+        readonly property real centerEndTotal: centerEndWidgetsTotal + (dockInCenterEnd ? dockExtent + dockAdjacentGap : 0)
+        readonly property real rightTotal: rightWidgetsTotal + (dockInRight ? dockExtent + dockAdjacentGap : 0)
+
+        // Cap the dock's visible extent to the remaining bar budget so overflowing
+        // apps scroll inside the dock instead of squeezing other bar widgets out.
+        readonly property real dockBudgetLength: String(root.dockBarConfig.lengthMode || "auto") === "fixed"
+          ? Math.round(barWindow.maxPillLength * Math.max(35, Math.min(100, Number(root.dockBarConfig.lengthPercent || 85))) / 100)
+          : barWindow.maxPillLength
+        readonly property bool budgetHasLeft: leftWidgetsTotal > 0 || (dockInLeft && hDock.hasApps)
+        readonly property bool budgetHasCenter: centerBeginWidgetsTotal > 0 || centerTotal > 0 || centerEndWidgetsTotal > 0 || ((dockInCenterBegin || dockInCenterEnd) && hDock.hasApps)
+        readonly property bool budgetHasRight: rightWidgetsTotal > 0 || (dockInRight && hDock.hasApps)
+        readonly property real budgetGap1: budgetHasLeft && (budgetHasCenter || budgetHasRight) ? root.pillSectionGap : 0
+        readonly property real budgetGap2: budgetHasCenter && budgetHasRight ? root.pillSectionGap : 0
+        readonly property real nonDockReserved: root.pillEndPadding * 2
+          + leftWidgetsTotal + centerBeginWidgetsTotal + centerTotal + centerEndWidgetsTotal
+          + rightWidgetsTotal + budgetGap1 + budgetGap2 + dockAdjacentGap
+        readonly property real maxDockExtent: Math.max(hDock.minVisibleExtent, Math.floor(dockBudgetLength - nonDockReserved))
 
         readonly property bool hasLeft: leftTotal > 0
         readonly property bool hasCenter: centerBeginTotal > 0 || centerTotal > 0 || centerEndTotal > 0
@@ -2607,7 +2839,7 @@ Item {
           id: rightModules
           window: barWindow
           pool: horizontalPool
-          x: Math.round(parent.width - root.pillEndPadding - hBar.settingsExtent - width)
+          x: Math.round(parent.width - root.pillEndPadding - width)
           y: Math.round((parent.height - height) / 2)
         }
 
@@ -2620,27 +2852,17 @@ Item {
           iconScale: root.dockIconScale
           showRunning: root.dockShowRunning
           showAppsButton: root.dockShowAppsButton
+          maxAlongExtent: hBar.maxDockExtent
+          // Compute synchronously from region totals (never delayed GridLayout width)
+          // so rightWidgetsTotal cancels out algebraically with maxDockExtent while
+          // hover-reveal drawers (tray/indicators) animate — zero ±1px wiggle.
           x: Math.round(
-            hBar.dockInLeft ? (leftModules.x + leftModules.width)
-            : hBar.dockInCenterBegin ? (centerSections.x - hDock.alongExtent)
-            : hBar.dockInCenterEnd ? (centerSections.x + centerSections.width)
-            : (rightModules.x - hDock.alongExtent)
+            hBar.dockInLeft ? (root.pillEndPadding + hBar.leftWidgetsTotal + hBar.dockAdjacentGap)
+            : hBar.dockInCenterBegin ? (hBar.centerBoxTargetX - hBar.centerBeginWidgetsTotal - hBar.dockAdjacentGap - hDock.alongExtent)
+            : hBar.dockInCenterEnd ? (hBar.centerBoxTargetX + hBar.centerTotal + hBar.centerEndWidgetsTotal + hBar.dockAdjacentGap)
+            : (parent.width - root.pillEndPadding - hBar.rightWidgetsTotal - hBar.dockAdjacentGap - hDock.alongExtent)
           )
           y: Math.round((parent.height - height) / 2)
-        }
-
-        WidgetButton {
-          id: hSettingsBtn
-          visible: root.showSettingsButton
-          bar: root
-          text: "\u{F062E}"
-          tooltipText: dockBarStrings.t("settingsTooltip")
-          x: Math.round(parent.width - root.pillEndPadding - width)
-          y: Math.round((parent.height - height) / 2)
-          height: barWindow.thickness
-          onPressed: function(mouseButton) {
-            if (mouseButton === Qt.LeftButton || mouseButton === Qt.RightButton) root.openSettings()
-          }
         }
       }
     }
@@ -2653,22 +2875,55 @@ Item {
         anchors.fill: parent
         clip: true
 
+        readonly property alias dockStrip: vDock
         readonly property real dockExtent: vDock.hasApps ? vDock.alongExtent : 0
         readonly property bool dockInLeft: root.dockSection === "left"
         readonly property bool dockInCenterBegin: root.dockSection === "centerBegin"
         readonly property bool dockInCenterEnd: root.dockSection === "centerEnd"
         readonly property bool dockInRight: root.dockSection === "right"
-        readonly property real settingsExtent: root.showSettingsButton ? vSettingsBtn.implicitHeight : 0
 
         readonly property real leftWidgetsTotal: root.regionTotalExtent(barWindow, "left")
-        readonly property real leftTotal: leftWidgetsTotal + (dockInLeft ? dockExtent : 0)
         readonly property real centerBeginWidgetsTotal: root.regionTotalExtent(barWindow, "centerBegin")
-        readonly property real centerBeginTotal: centerBeginWidgetsTotal + (dockInCenterBegin ? dockExtent : 0)
         readonly property real centerTotal: root.regionTotalExtent(barWindow, "center")
         readonly property real centerEndWidgetsTotal: root.regionTotalExtent(barWindow, "centerEnd")
-        readonly property real centerEndTotal: centerEndWidgetsTotal + (dockInCenterEnd ? dockExtent : 0)
         readonly property real rightWidgetsTotal: root.regionTotalExtent(barWindow, "right")
-        readonly property real rightTotal: rightWidgetsTotal + (dockInRight ? dockExtent : 0) + settingsExtent
+
+        readonly property real dockAdjacentGap: vDock.hasApps && (
+          (dockInLeft && leftWidgetsTotal > 0)
+          || (dockInCenterBegin && (centerBeginWidgetsTotal > 0 || centerTotal > 0 || centerEndWidgetsTotal > 0))
+          || (dockInCenterEnd && (centerBeginWidgetsTotal > 0 || centerTotal > 0 || centerEndWidgetsTotal > 0))
+          || (dockInRight && rightWidgetsTotal > 0)
+        ) ? Style.space(8) : 0
+
+        readonly property real leftTotal: leftWidgetsTotal + (dockInLeft ? dockExtent + dockAdjacentGap : 0)
+        readonly property real centerBeginTotal: centerBeginWidgetsTotal + (dockInCenterBegin ? dockExtent + dockAdjacentGap : 0)
+        readonly property real centerEndTotal: centerEndWidgetsTotal + (dockInCenterEnd ? dockExtent + dockAdjacentGap : 0)
+        readonly property real rightTotal: rightWidgetsTotal + (dockInRight ? dockExtent + dockAdjacentGap : 0)
+
+        readonly property bool budgetHasLeft: leftWidgetsTotal > 0 || (dockInLeft && vDock.hasApps)
+        readonly property bool budgetHasCenter: centerBeginWidgetsTotal > 0 || centerTotal > 0 || centerEndWidgetsTotal > 0 || ((dockInCenterBegin || dockInCenterEnd) && vDock.hasApps)
+        readonly property bool budgetHasRight: rightWidgetsTotal > 0 || (dockInRight && vDock.hasApps)
+        readonly property real budgetGap1: budgetHasLeft && (budgetHasCenter || budgetHasRight) ? root.pillSectionGap : 0
+        readonly property real budgetGap2: budgetHasCenter && budgetHasRight ? root.pillSectionGap : 0
+        readonly property real nonDockReserved: root.pillEndPadding * 2
+          + leftWidgetsTotal + centerBeginWidgetsTotal + centerTotal + centerEndWidgetsTotal
+          + rightWidgetsTotal + budgetGap1 + budgetGap2 + dockAdjacentGap
+
+        // A horizontal lengthPercent (e.g. 64%) is much shorter when applied to
+        // vertical screen height, so allow vertical fixed-length pills to expand up
+        // to screen height when needed to fit a usable dock instead of crushing it
+        // down to a single clipped icon.
+        readonly property real fixedBudgetLength: Math.round(
+          barWindow.maxPillLength * Math.max(35, Math.min(100, Number(root.dockBarConfig.lengthPercent || 85))) / 100
+        )
+        readonly property real minComfortableDock: vDock.hasApps
+          ? Math.min(vDock.appsButtonExtent + vDock.appsContentExtent, vDock.appsButtonExtent + vDock.slotAlong * 6)
+          : 0
+        readonly property real dockBudgetLength: String(root.dockBarConfig.lengthMode || "auto") === "fixed"
+          ? Math.min(barWindow.maxPillLength, Math.max(fixedBudgetLength, nonDockReserved + minComfortableDock))
+          : barWindow.maxPillLength
+        readonly property real availableDockBudget: Math.max(0, Math.floor(dockBudgetLength - nonDockReserved))
+        readonly property real maxDockExtent: availableDockBudget > 0 ? availableDockBudget : vDock.minVisibleExtent
 
         readonly property bool hasLeft: leftTotal > 0
         readonly property bool hasCenter: centerBeginTotal > 0 || centerTotal > 0 || centerEndTotal > 0
@@ -2715,7 +2970,7 @@ Item {
           window: barWindow
           pool: verticalPool
           x: Math.round((parent.width - width) / 2)
-          y: Math.round(parent.height - root.pillEndPadding - vBar.settingsExtent - height)
+          y: Math.round(parent.height - root.pillEndPadding - height)
         }
 
         DockStrip {
@@ -2727,27 +2982,16 @@ Item {
           iconScale: root.dockIconScale
           showRunning: root.dockShowRunning
           showAppsButton: root.dockShowAppsButton
+          maxAlongExtent: vBar.maxDockExtent
           x: Math.round((parent.width - width) / 2)
+          // Compute synchronously from region totals so tray/indicator drawer
+          // animations never cause a 1-frame layout lag or ±1px wiggle.
           y: Math.round(
-            vBar.dockInLeft ? (leftModulesV.y + leftModulesV.height)
-            : vBar.dockInCenterBegin ? (centerSectionsV.y - vDock.alongExtent)
-            : vBar.dockInCenterEnd ? (centerSectionsV.y + centerSectionsV.height)
-            : (rightModulesV.y - vDock.alongExtent)
+            vBar.dockInLeft ? (root.pillEndPadding + vBar.leftWidgetsTotal + vBar.dockAdjacentGap)
+            : vBar.dockInCenterBegin ? (vBar.centerBoxTargetY - vBar.centerBeginWidgetsTotal - vBar.dockAdjacentGap - vDock.alongExtent)
+            : vBar.dockInCenterEnd ? (vBar.centerBoxTargetY + vBar.centerTotal + vBar.centerEndWidgetsTotal + vBar.dockAdjacentGap)
+            : (parent.height - root.pillEndPadding - vBar.rightWidgetsTotal - vBar.dockAdjacentGap - vDock.alongExtent)
           )
-        }
-
-        WidgetButton {
-          id: vSettingsBtn
-          visible: root.showSettingsButton
-          bar: root
-          text: "\u{F062E}"
-          tooltipText: dockBarStrings.t("settingsTooltip")
-          x: Math.round((parent.width - width) / 2)
-          y: Math.round(parent.height - root.pillEndPadding - height)
-          width: barWindow.thickness
-          onPressed: function(mouseButton) {
-            if (mouseButton === Qt.LeftButton || mouseButton === Qt.RightButton) root.openSettings()
-          }
         }
       }
     }
@@ -3463,13 +3707,15 @@ Item {
     // Re-evaluate when the registry mutates (Component reference changes,
     // plugin enabled/disabled, etc.). Reading the `widgets` property creates
     // the binding dependency — the wrapped function call alone wouldn't.
+    readonly property bool ownSettingsWidget: !customType && root.canonicalWidgetId(moduleName) === ConfigStore.PLUGIN_ID
+    readonly property bool compactVerticalWorkspaces: root.vertical && root.canonicalWidgetId(moduleName) === "omarchy.workspaces"
     readonly property var registryComponent: {
       var w = root.barWidgetRegistry.widgets
       if (customType) return null
       var registryName = root.canonicalWidgetId(moduleName)
       return w[registryName] ? w[registryName].component : null
     }
-    readonly property bool qmlCustom: customType === "qml"
+    readonly property bool qmlCustom: customType === "qml" || (ownSettingsWidget && !registered)
     readonly property bool commandCustom: customType === "command"
     readonly property bool registered: registryComponent !== null
     readonly property var activeItem: {
@@ -3538,7 +3784,8 @@ Item {
       id: registryLoader
       active: host.placed && host.registered
       sourceComponent: host.registered ? host.registryComponent : null
-      width: host.widgetWidth
+      x: host.compactVerticalWorkspaces && item ? Math.round((host.widgetWidth - item.implicitWidth) / 2) : 0
+      width: host.compactVerticalWorkspaces && item ? Math.min(host.widgetWidth, item.implicitWidth) : host.widgetWidth
       height: host.widgetHeight
       opacity: host.dragSource ? 0.22 : 1.0
       onLoaded: {
@@ -3550,7 +3797,9 @@ Item {
     Loader {
       id: qmlLoader
       active: host.placed && host.qmlCustom
-      source: host.qmlCustom ? root.customModuleSource(host.entry) : ""
+      source: host.ownSettingsWidget && !host.registered
+        ? Qt.resolvedUrl("BarWidget.qml")
+        : (host.qmlCustom ? root.customModuleSource(host.entry) : "")
       width: host.widgetWidth
       height: host.widgetHeight
       opacity: host.dragSource ? 0.22 : 1.0
@@ -3573,7 +3822,8 @@ Item {
       // a bar, as the indicators do by reporting which are already active.
       if ("fixedEdge" in target) target.fixedEdge = fixedEdge
       if ("inTraySection" in target) target.inTraySection = inTraySection
-      if ("bar" in target) target.bar = firstParty
+      var useCompactVerticalProxy = root.canonicalWidgetId(moduleName) === "omarchy.workspaces"
+      if ("bar" in target) target.bar = (firstParty && !useCompactVerticalProxy)
         ? root : root.pluginBarApiFor(pluginApiId, moduleName, registered)
       if ("moduleName" in target) target.moduleName = moduleName
       if ("settings" in target) target.settings = moduleSettings
@@ -3670,11 +3920,22 @@ Item {
     }
     readonly property real widgetWidth: host ? host.widgetWidth : 0
     readonly property real widgetHeight: host ? host.widgetHeight : 0
+    readonly property real liveAlong: root.vertical ? widgetHeight : widgetWidth
+    readonly property real hiddenAlong: (removalPending || dragSource || region === "tray")
+      ? 0
+      : root.hiddenExtentOfItem(slot.activeItem)
     // Its length along the bar. The dragged widget keeps its place's share
-    // of the room: all of it until the room moves away.
+    // of the room: all of it until the room moves away. Non-dragged slots
+    // pre-reserve hidden hover-reveal room (tray drawer, inactive indicators)
+    // inside the slot itself so hovering never shifts siblings, the center
+    // section, or the bar pill.
     readonly property real alongLength: removalPending ? 0 : dragSource
       ? (root.barDragLengths[root.barDragHome] || 0)
-      : (root.vertical ? widgetHeight : widgetWidth)
+      : liveAlong + hiddenAlong
+    readonly property real widgetAreaAlong: (dragSource || removalPending) ? alongLength : liveAlong
+    // Keep the live widget anchored to its fixed edge inside the pre-reserved
+    // slot (matching how Tray.qml and Indicators.qml align when fixedEdge !== "start").
+    readonly property real widgetAlongOffset: fixedEdge === "start" ? 0 : hiddenAlong
 
     // Where the dragged widget lands when it goes back where it was.
     readonly property Item widgetRoom: widgetArea
@@ -3711,8 +3972,10 @@ Item {
     Item {
       id: widgetArea
 
-      width: root.vertical ? slot.widgetWidth : slot.alongLength
-      height: root.vertical ? slot.alongLength : slot.widgetHeight
+      x: root.vertical ? 0 : slot.widgetAlongOffset
+      y: root.vertical ? slot.widgetAlongOffset : 0
+      width: root.vertical ? slot.widgetWidth : slot.widgetAreaAlong
+      height: root.vertical ? slot.widgetAreaAlong : slot.widgetHeight
       clip: slot.dragSource || slot.removalPending
 
       RoomOutline { visible: slot.dragSource }
@@ -3813,7 +4076,7 @@ Item {
       readonly property bool canReorder: root.shell && typeof root.shell.mutateShellConfig === "function"
       readonly property real dragThreshold: Style.space(4)
 
-      anchors.fill: parent
+      anchors.fill: widgetArea
       acceptedButtons: Qt.LeftButton
       // Sized by the widget, not the slot, which a drag can shrink to nothing
       // under the pointer that holds it.
@@ -3827,9 +4090,11 @@ Item {
       // follows the pointer instead.
 
       onPressed: function(mouse) {
+        var sx = mouse.x + widgetArea.x
+        var sy = mouse.y + widgetArea.y
         // A press on a widget in the tray's drawer belongs to that widget's
         // own slot, underneath this one, so it drags that widget, not the tray.
-        if (slot.traySectionContains(mouse.x, mouse.y)) {
+        if (slot.traySectionContains(sx, sy)) {
           mouse.accepted = false
           return
         }
@@ -3837,7 +4102,7 @@ Item {
         suppressClick = false
         pressedX = mouse.x
         pressedY = mouse.y
-        hold(root.moduleClickTargetAt(slot, mouse.x, mouse.y), mouse.button)
+        hold(root.moduleClickTargetAt(slot, sx, sy), mouse.button)
         root.finishBarSettle()
         root.clearBarDrag()
       }
@@ -3862,7 +4127,7 @@ Item {
         // A drag let go of from elsewhere (onLayoutWidgetsChanged) stays let
         // go of until the button comes up.
         if (dragging && root.barDragSource === slot) {
-          var scenePoint = slot.mapToItem(null, mouse.x, mouse.y)
+          var scenePoint = modulePointer.mapToItem(null, mouse.x, mouse.y)
           var screenPoint = root.barDragScreenPoint(scenePoint)
           root.barDragSceneX = scenePoint.x
           root.barDragSceneY = scenePoint.y
@@ -3907,7 +4172,7 @@ Item {
           return
         }
 
-        if (!root.pressModuleClickTarget(slot, mouse.button, mouse.x, mouse.y)) mouse.accepted = false
+        if (!root.pressModuleClickTarget(slot, mouse.button, mouse.x + widgetArea.x, mouse.y + widgetArea.y)) mouse.accepted = false
       }
     }
   }
