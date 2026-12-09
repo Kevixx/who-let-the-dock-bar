@@ -795,16 +795,6 @@ Item {
     }
   }
 
-  function toggleDockIntegration() {
-    var nextEnabled = !root.dockEnabled
-    var next = ConfigStore.withPatch(root.dockBarConfig, { dockEnabled: nextEnabled })
-    root.dockBarConfig = next
-    dockBarConfigFile.setText(ConfigStore.serialize(next))
-    if (root.syncStandaloneDock) {
-      Util.execArgv(["omarchy", "dock", "visibility", nextEnabled ? "off" : "first-app"])
-    }
-  }
-
   readonly property int configuredBarHeight: Math.round(Number(dockBarConfig.height || 34) * Style.fontScale)
   readonly property int barSize: Math.max(Style.space(24), configuredBarHeight)
   readonly property int floatEdgeMargin: Style.space(Number(dockBarConfig.offset !== undefined ? dockBarConfig.offset : 4))
@@ -812,7 +802,6 @@ Item {
   readonly property int pillSectionGap: Style.space(Number(dockBarConfig.sectionGap !== undefined ? dockBarConfig.sectionGap : 10))
   readonly property bool reserveSpace: dockBarConfig.reserveSpace === true
   readonly property bool showSettingsButton: dockBarConfig.showSettingsButton !== false
-  readonly property bool syncStandaloneDock: dockBarConfig.syncStandaloneDock !== false
   readonly property bool slideAnimationEnabled: dockBarConfig.slideAnimation !== false
   readonly property int slideAnimationDuration: Number(dockBarConfig.slideDuration || 200)
   readonly property bool fadeOnHide: dockBarConfig.fadeOnHide !== false
@@ -825,7 +814,7 @@ Item {
   readonly property string dockSection: String(dockBarConfig.dockSection || "left")
   readonly property real dockIconScale: Number(dockBarConfig.dockIconScale || 0.62)
   readonly property bool dockShowRunning: dockBarConfig.dockShowRunning !== false
-  readonly property bool dockShowDivider: dockBarConfig.dockShowDivider !== false
+  readonly property bool dockShowAppsButton: dockBarConfig.dockShowAppsButton !== false
   readonly property bool centeredFixedMode: String(dockBarConfig.lengthMode || "auto") !== "auto"
 
   // Extra length along the bar currently hidden inside hover-reveal widgets
@@ -2630,7 +2619,7 @@ Item {
           dockEnabled: root.dockEnabled
           iconScale: root.dockIconScale
           showRunning: root.dockShowRunning
-          showDivider: root.dockShowDivider
+          showAppsButton: root.dockShowAppsButton
           x: Math.round(
             hBar.dockInLeft ? (leftModules.x + leftModules.width)
             : hBar.dockInCenterBegin ? (centerSections.x - hDock.alongExtent)
@@ -2737,7 +2726,7 @@ Item {
           dockEnabled: root.dockEnabled
           iconScale: root.dockIconScale
           showRunning: root.dockShowRunning
-          showDivider: root.dockShowDivider
+          showAppsButton: root.dockShowAppsButton
           x: Math.round((parent.width - width) / 2)
           y: Math.round(
             vBar.dockInLeft ? (leftModulesV.y + leftModulesV.height)

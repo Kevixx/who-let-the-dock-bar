@@ -32,8 +32,7 @@ function defaults() {
     dockSection: "left",
     dockIconScale: 0.62,
     dockShowRunning: true,
-    dockShowDivider: true,
-    syncStandaloneDock: true
+    dockShowAppsButton: true
   }
 }
 
@@ -78,8 +77,7 @@ function normalize(raw) {
     dockSection: pickEnum(raw.dockSection, DOCK_SECTIONS, base.dockSection),
     dockIconScale: Math.round(clampNumber(raw.dockIconScale, 0.50, 0.82, base.dockIconScale) * 100) / 100,
     dockShowRunning: raw.dockShowRunning !== undefined ? !!raw.dockShowRunning : base.dockShowRunning,
-    dockShowDivider: raw.dockShowDivider !== undefined ? !!raw.dockShowDivider : base.dockShowDivider,
-    syncStandaloneDock: raw.syncStandaloneDock !== undefined ? !!raw.syncStandaloneDock : base.syncStandaloneDock
+    dockShowAppsButton: raw.dockShowAppsButton !== undefined ? !!raw.dockShowAppsButton : base.dockShowAppsButton
   }
 }
 

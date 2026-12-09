@@ -19,7 +19,7 @@ Item {
   property int barSize: 34
   property real iconScale: 0.62
   property bool showRunning: true
-  property bool showDivider: true
+  property bool showAppsButton: true
   property bool dockEnabled: true
 
   readonly property string home: Quickshell.env("HOME")
@@ -29,14 +29,10 @@ Item {
 
   readonly property int iconSize: Math.max(14, Math.round(root.barSize * Math.max(0.48, Math.min(0.84, root.iconScale))))
   readonly property int slotAlong: Math.max(root.iconSize + Style.space(8), Math.round(root.barSize * 0.94))
-  readonly property int dividerThickness: root.showDivider ? Math.max(1, Style.space(1)) : 0
-  readonly property int dividerLeadGap: root.showDivider ? Style.space(4) : 0
-  readonly property int dividerTrailGap: root.showDivider ? Style.space(6) : 0
+  readonly property int slotCount: itemModel.count + (root.showAppsButton ? 1 : 0)
 
-  readonly property bool hasApps: root.dockEnabled && itemModel.count > 0
-  readonly property real alongExtent: hasApps
-    ? dividerLeadGap + dividerThickness + dividerTrailGap + itemModel.count * slotAlong
-    : 0
+  readonly property bool hasApps: root.dockEnabled && slotCount > 0
+  readonly property real alongExtent: hasApps ? slotCount * slotAlong : 0
 
   visible: hasApps
   implicitWidth: hasApps ? (root.vertical ? root.barSize : root.alongExtent) : 0
@@ -522,6 +518,11 @@ Item {
     for (let i = 0; i < windows.length; i++) windows[i].toplevel.close()
   }
 
+  function openApps() {
+    if (IpcRegistry.call("omarchy.dock", "apps", []).ran) return
+    Util.execArgv(["omarchy-shell", "omarchy.dock", "apps"])
+  }
+
   function savePins(pins) {
     root.pendingPins = pins
     Util.execArgv(["omarchy-dock", "pinned"].concat(pins))
@@ -600,25 +601,138 @@ Item {
     anchors.fill: parent
     visible: root.hasApps
 
-    Rectangle {
-      id: divider
-      visible: root.showDivider
-      x: root.vertical ? Math.round((parent.width - width) / 2) : root.dividerLeadGap
-      y: root.vertical ? root.dividerLeadGap : Math.round((parent.height - height) / 2)
-      width: root.vertical ? Math.round(root.barSize * 0.44) : root.dividerThickness
-      height: root.vertical ? root.dividerThickness : Math.round(root.barSize * 0.44)
-      radius: 1
-      color: Util.alpha(root.barForeground, 0.22)
-    }
-
     Flow {
       id: slotFlow
-      x: root.vertical ? 0 : (root.dividerLeadGap + root.dividerThickness + root.dividerTrailGap)
-      y: root.vertical ? (root.dividerLeadGap + root.dividerThickness + root.dividerTrailGap) : 0
-      width: root.vertical ? root.barSize : (itemModel.count * root.slotAlong)
-      height: root.vertical ? (itemModel.count * root.slotAlong) : root.barSize
+      x: 0
+      y: 0
+      width: root.vertical ? root.barSize : (root.slotCount * root.slotAlong)
+      height: root.vertical ? (root.slotCount * root.slotAlong) : root.barSize
       flow: root.vertical ? Flow.TopToBottom : Flow.LeftToRight
       spacing: 0
+
+      Item {
+        id: appsSlot
+        visible: root.showAppsButton
+        width: root.showAppsButton ? (root.vertical ? root.barSize : root.slotAlong) : 0
+        height: root.showAppsButton ? (root.vertical ? root.slotAlong : root.barSize) : 0
+
+        property bool interactive: true
+        property bool pressable: true
+        property bool concealed: false
+        property int heldButtons: Qt.NoButton
+        property var registeredBar: null
+        readonly property bool hovered: appsMouse.containsMouse
+        readonly property bool pressed: ((appsMouse.pressedButtons | heldButtons) & (Qt.LeftButton | Qt.RightButton)) !== 0
+        readonly property bool tooltipHovered: visible && interactive && !concealed && appsMouse.containsMouse
+
+        function syncClickRegistration() {
+          if (registeredBar && typeof registeredBar.unregisterClickTarget === "function")
+            registeredBar.unregisterClickTarget(appsSlot)
+          registeredBar = root.bar
+          if (registeredBar && typeof registeredBar.registerClickTarget === "function")
+            registeredBar.registerClickTarget(appsSlot)
+        }
+
+        function triggerPress(button) {
+          if (root && root.bar && typeof root.bar.hideTooltip === "function") root.bar.hideTooltip(appsSlot)
+          if (root.menuOpen) root.close()
+          if (button === Qt.LeftButton) {
+            root.openApps()
+          } else if (button === Qt.RightButton && root.bar && typeof root.bar.openSettings === "function") {
+            root.bar.openSettings()
+          }
+        }
+
+        onVisibleChanged: {
+          if (!visible && registeredBar && typeof registeredBar.hideTooltip === "function")
+            registeredBar.hideTooltip(appsSlot)
+        }
+
+        Connections {
+          target: root
+          function onBarChanged() { appsSlot.syncClickRegistration() }
+        }
+
+        Component.onCompleted: syncClickRegistration()
+        Component.onDestruction: {
+          if (registeredBar && typeof registeredBar.hideTooltip === "function")
+            registeredBar.hideTooltip(appsSlot)
+          if (registeredBar && typeof registeredBar.unregisterClickTarget === "function")
+            registeredBar.unregisterClickTarget(appsSlot)
+        }
+
+        Rectangle {
+          id: appsHoverBackdrop
+          width: root.iconSize + Style.space(6)
+          height: root.iconSize + Style.space(6)
+          anchors.centerIn: appsIconContainer
+          radius: Math.round(width * 0.28)
+          color: appsSlot.hovered
+            ? Util.alpha(root.barForeground, 0.12)
+            : "transparent"
+
+          Behavior on color {
+            ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+          }
+        }
+
+        Item {
+          id: appsIconContainer
+          width: root.iconSize
+          height: root.iconSize
+          x: Math.round((parent.width - width) / 2)
+          y: root.vertical
+            ? Math.round((parent.height - height) / 2)
+            : Math.round((parent.height - height) / 2) - Style.space(1)
+
+          scale: appsSlot.pressed ? 0.88 : (appsSlot.hovered ? 1.1 : 1)
+
+          Behavior on scale {
+            NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+          }
+
+          // 3x3 grid of app squares matching Omarchy's native dock Apps button.
+          Grid {
+            id: appsGridIcon
+            readonly property real dpr: Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1
+            readonly property real square: Math.max(2, Math.round(root.iconSize * 0.185 * dpr) / dpr)
+
+            anchors.centerIn: parent
+            columns: 3
+            spacing: Math.max(1, Math.round(root.iconSize * 0.09))
+
+            Repeater {
+              model: 9
+
+              delegate: Rectangle {
+                width: appsGridIcon.square
+                height: appsGridIcon.square
+                radius: Math.max(1, Math.round(appsGridIcon.square * 0.2))
+                color: root.barForeground
+              }
+            }
+          }
+        }
+
+        MouseArea {
+          id: appsMouse
+          anchors.fill: parent
+          hoverEnabled: true
+          acceptedButtons: Qt.LeftButton | Qt.RightButton
+          cursorShape: Qt.PointingHandCursor
+          onEntered: {
+            if (root.bar && !root.menuOpen && typeof root.bar.showTooltip === "function")
+              root.bar.showTooltip(appsSlot, strings.t("appsTooltip"))
+          }
+          onExited: {
+            if (root.bar && typeof root.bar.hideTooltip === "function")
+              root.bar.hideTooltip(appsSlot)
+          }
+          onClicked: function(mouse) {
+            appsSlot.triggerPress(mouse.button)
+          }
+        }
+      }
 
       Repeater {
         id: appRepeater

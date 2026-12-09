@@ -6,7 +6,7 @@ A floating pill status bar for **Omarchy 4.5 / 4.6+** with a merged app dock, sm
 
 ## Features
 
-- **Merged Bar + App Dock (all in one plugin):** Pinned and running apps are built directly into the bar (no separate dock plugin needed), synced with Omarchy's native `dock.pinned` list (`omarchy dock pin` / `unpin`) and right-click app menus (New Window, Keep/Remove from Dock, Reorder, Quit). Includes a one-click **Dock Merged / Dock Unmerged** toggle button at the top of the Settings panel that merges/unmerges the dock and optionally toggles Omarchy's standalone floating dock in sync.
+- **Merged Bar + App Dock (all in one plugin):** Pinned and running apps plus Omarchy's Apps grid button are built directly into the bar (no separate dock plugin needed), synced with Omarchy's native `dock.pinned` list (`omarchy dock pin` / `unpin`) and right-click app menus (New Window, Keep/Remove from Dock, Reorder, Quit). Toggle **Merge App Dock into Bar** in the Settings panel to enable or disable the merged dock.
 - **Floating Pill Styling:** Centered floating bar that adapts smoothly to your active Omarchy theme and bar background (`none` transparent, `glassy`, or `opaque`).
 - **Live Visual Customization Panel:** Adjust settings with immediate live preview (no restart needed):
   - **Height** (`24–56 px`)
@@ -15,7 +15,7 @@ A floating pill status bar for **Omarchy 4.5 / 4.6+** with a merged app dock, sm
   - **Corner Radius** (`Pill`, `Custom px`, or `Sharp`)
   - **Section Gap & End Padding**
   - **Overlay vs. Exclusive Zone** (let windows extend behind the pill or reserve bar space)
-  - **Dock Placement** (`Left`, `Center L`, `Center R`, or `Right`), icon scale, running apps toggle, and separator line
+  - **Dock Placement** (`Left`, `Center L`, `Center R`, or `Right`), icon scale, running apps toggle, and Apps button toggle
 - **Three Show / Hide Modes + Slide Animation:**
   - **Shortcut Toggle:** Manually show/hide with your keyboard shortcut.
   - **Hover + Timer:** Keep the bar hidden until your pointer touches the screen edge, then auto-hide after a configurable delay (`0.5–15s`) once the pointer leaves.
@@ -110,8 +110,7 @@ All customization options are stored in `~/.config/omarchy/who-let-the-dock-bar.
   "dockSection": "left",
   "dockIconScale": 0.62,
   "dockShowRunning": true,
-  "dockShowDivider": true,
-  "syncStandaloneDock": true
+  "dockShowAppsButton": true
 }
 ```
 

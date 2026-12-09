@@ -143,14 +143,6 @@ Item {
     configFile.setText(ConfigStore.serialize(next))
   }
 
-  function setDockIntegration(enabled) {
-    const nextEnabled = !!enabled
-    root.patchConfig({ dockEnabled: nextEnabled })
-    if (root.cfg.syncStandaloneDock) {
-      Util.execArgv(["omarchy", "dock", "visibility", nextEnabled ? "off" : "first-app"])
-    }
-  }
-
   function resetDefaults() {
     const next = ConfigStore.defaults()
     root.cfg = next
@@ -605,30 +597,14 @@ Item {
             width: bodyScroll.width
             spacing: Style.space(12)
 
-            // === Quick Dock Integration Action ===
-            RowLayout {
+            // === Quick Preview Action ===
+            Button {
               Layout.fillWidth: true
-              spacing: Style.space(8)
-
-              Button {
-                Layout.fillWidth: true
-                iconText: "\u{F10A9}"
-                text: root.cfg.dockEnabled ? strings.t("dockToggleButtonOn") : strings.t("dockToggleButtonOff")
-                tooltipText: root.cfg.dockEnabled ? strings.t("dockToggleOnTooltip") : strings.t("dockToggleOffTooltip")
-                bordered: true
-                selected: root.cfg.dockEnabled
-                foreground: Commons.Color.popups.text
-                accent: Commons.Color.accent
-                onClicked: root.setDockIntegration(!root.cfg.dockEnabled)
-              }
-
-              Button {
-                text: strings.t("testAnimation")
-                bordered: true
-                foreground: Commons.Color.popups.text
-                accent: Commons.Color.accent
-                onClicked: root.previewAnimation()
-              }
+              text: strings.t("testAnimation")
+              bordered: true
+              foreground: Commons.Color.popups.text
+              accent: Commons.Color.accent
+              onClicked: root.previewAnimation()
             }
 
             PanelSeparator { Layout.fillWidth: true }
@@ -936,14 +912,7 @@ Item {
             ToggleRow {
               label: strings.t("dockEnabled")
               checked: root.cfg.dockEnabled
-              onToggled: root.setDockIntegration(!root.cfg.dockEnabled)
-            }
-
-            ToggleRow {
-              label: strings.t("syncStandaloneDock")
-              hint: strings.t("syncStandaloneDockHint")
-              checked: root.cfg.syncStandaloneDock
-              onToggled: root.patchConfig({ syncStandaloneDock: !root.cfg.syncStandaloneDock })
+              onToggled: root.patchConfig({ dockEnabled: !root.cfg.dockEnabled })
             }
 
             ColumnLayout {
@@ -987,9 +956,9 @@ Item {
 
             ToggleRow {
               visible: root.cfg.dockEnabled
-              label: strings.t("dockShowDivider")
-              checked: root.cfg.dockShowDivider
-              onToggled: root.patchConfig({ dockShowDivider: !root.cfg.dockShowDivider })
+              label: strings.t("dockShowAppsButton")
+              checked: root.cfg.dockShowAppsButton
+              onToggled: root.patchConfig({ dockShowAppsButton: !root.cfg.dockShowAppsButton })
             }
 
             Item { height: Style.space(4) }
