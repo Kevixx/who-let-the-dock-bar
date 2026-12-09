@@ -1,7 +1,7 @@
 {
-  "title": "Who Let The Dock Bar",
+  "title": "Navigation Bar",
   "subtitle": "Floating pill bar & merged app dock",
-  "settingsTooltip": "Customize Who Let The Dock Bar",
+  "settingsTooltip": "Customize Navigation Bar",
   "appsTooltip": "Apps",
   "section.visibility": "Visibility, Animation & Shortcut",
   "section.geometry": "Bar Geometry",

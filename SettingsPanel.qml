@@ -9,7 +9,7 @@ import qs.Ui
 import "lib/ConfigStore.js" as ConfigStore
 import "lib/ShortcutHelper.js" as ShortcutHelper
 
-// Live customization panel for Who Let The Dock Bar.
+// Live customization panel for Navigation Bar.
 // Summoned via:
 //   - Clicking the tune icon in the bar
 //   - Right-clicking empty bar space

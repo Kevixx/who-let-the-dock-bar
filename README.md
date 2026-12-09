@@ -38,7 +38,7 @@ A floating pill status bar for **Omarchy 4.5 / 4.6+** with a merged app dock, sm
 omarchy plugin add https://github.com/kevixx/who-let-the-dock-bar --enable
 ```
 
-On first load, the draggable **Who Let The Dock Bar** settings icon (`󰘮`) is placed in the right section of your bar so you can drag it anywhere between navbar icons, move it into the tray drawer, drag it off the bar, or toggle it back on from the Settings panel.
+On first load, the draggable **Navigation Bar** settings icon (`󰘮`) is placed in the right section of your bar so you can drag it anywhere between navbar icons, move it into the tray drawer, drag it off the bar, or toggle it back on from the Settings panel.
 
 **Merge App Dock into Bar** is off by default so your standalone Omarchy dock stays untouched until you turn it on in the Settings panel (toggling it automatically hides the standalone dock when merged and restores it when unmerged).
 
@@ -57,7 +57,7 @@ omarchy bar use io.github.kevixx.who-let-the-dock-bar
 
 Open the live Settings panel in any of three ways:
 
-1. Click the draggable **Who Let The Dock Bar** sliders icon (`󰘮`) wherever you placed it on the bar (or drag it between other navbar icons, into the tray, or off the bar).
+1. Click the draggable **Navigation Bar** sliders icon (`󰘮`) wherever you placed it on the bar (or drag it between other navbar icons, into the tray, or off the bar).
 2. **Right-click empty space** anywhere on the bar.
 3. Run via IPC (or bind to a hotkey):
    ```bash

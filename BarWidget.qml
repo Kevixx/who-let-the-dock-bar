@@ -2,7 +2,7 @@ import QtQuick
 import qs.Commons as Commons
 import qs.Ui as Ui
 
-// Draggable bar widget for opening Who Let The Dock Bar customization settings.
+// Draggable bar widget for opening Navigation Bar customization settings.
 // Placed in bar.layout (shell.json) inside a ModuleSlot so it can be dragged
 // anywhere between navbar icons, moved into the tray drawer, or dragged off.
 Ui.BarWidget {

@@ -8,7 +8,7 @@ import qs.Commons as Commons
 import qs.Ui
 import "../lib/DockLogic.js" as DockLogic
 
-// Embedded app dock strip rendered inside Who Let The Dock Bar.
+// Embedded app dock strip rendered inside Navigation Bar.
 // Syncs pinned apps with Omarchy's native `dock.pinned` config in shell.json,
 // shows running/minimized apps with focus indicators, and supports both
 // horizontal and vertical bars.

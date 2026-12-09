@@ -8,7 +8,7 @@ import qs.Ui
 import "../lib/AppSearch.js" as AppSearch
 import "../lib/DockLogic.js" as DockLogic
 
-// Every app on one grid, integrated with Who Let The Dock Bar.
+// Every app on one grid, integrated with Navigation Bar.
 // Type to narrow, arrows to move, Enter to launch, or drag any app straight
 // onto the bar's dock strip to pin it in place.
 Item {
