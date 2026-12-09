@@ -29,6 +29,11 @@ Item {
   property bool shortcutStatusError: false
   property bool previewingHide: false
   property bool recordingShortcut: false
+  property string bindingsLoadState: "idle"
+  property string bindingsContent: ""
+  property string pendingApplyCombo: ""
+  property string savingCombo: ""
+  readonly property bool applyingShortcut: pendingApplyCombo.length > 0 || savingCombo.length > 0
 
   readonly property string home: Quickshell.env("HOME")
   readonly property string configPath: home + "/.config/omarchy/" + ConfigStore.CONFIG_FILENAME
@@ -58,15 +63,77 @@ Item {
     atomicWrites: true
     printErrors: false
     onLoaded: {
-      const detected = ShortcutHelper.detectToggleBinding(text())
+      const content = String(text())
+      root.bindingsLoadState = "loaded"
+      root.bindingsContent = content
+      const detected = ShortcutHelper.detectToggleBinding(content)
       root.detectedShortcut = detected
       if (!root.shortcutDraft) root.shortcutDraft = detected || ShortcutHelper.PRESETS[0]
+      if (root.pendingApplyCombo.length > 0) {
+        const combo = root.pendingApplyCombo
+        root.pendingApplyCombo = ""
+        root.commitShortcutWrite(content, combo)
+      }
     }
-    onLoadFailed: {
-      root.detectedShortcut = ""
-      if (!root.shortcutDraft) root.shortcutDraft = ShortcutHelper.PRESETS[0]
+    onLoadFailed: function(error) {
+      const isMissing = (error === FileViewError.FileNotFound)
+      root.bindingsLoadState = isMissing ? "missing" : "error"
+      root.bindingsContent = ""
+      if (isMissing) {
+        root.detectedShortcut = ""
+        if (!root.shortcutDraft) root.shortcutDraft = ShortcutHelper.PRESETS[0]
+        if (root.pendingApplyCombo.length > 0) {
+          const combo = root.pendingApplyCombo
+          root.pendingApplyCombo = ""
+          root.commitShortcutWrite("", combo)
+        }
+      } else if (root.pendingApplyCombo.length > 0) {
+        shortcutOpTimer.stop()
+        root.pendingApplyCombo = ""
+        root.shortcutStatusError = true
+        root.shortcutStatus = strings.t("shortcutReadError")
+      }
     }
-    onFileChanged: reload()
+    onSaved: {
+      shortcutOpTimer.stop()
+      if (root.savingCombo.length > 0) {
+        const applied = root.savingCombo
+        root.savingCombo = ""
+        root.detectedShortcut = applied
+        root.shortcutDraft = applied
+        root.shortcutStatusError = false
+        root.shortcutStatus = strings.t("shortcutApplied")
+        Util.execArgv(["hyprctl", "reload"])
+      }
+    }
+    onSaveFailed: function(error) {
+      shortcutOpTimer.stop()
+      if (root.savingCombo.length > 0) {
+        root.savingCombo = ""
+        root.shortcutStatusError = true
+        root.shortcutStatus = strings.t("shortcutWriteError")
+      }
+    }
+    onFileChanged: {
+      if (!root.applyingShortcut) reload()
+    }
+  }
+
+  Timer {
+    id: shortcutOpTimer
+    interval: 5000
+    repeat: false
+    onTriggered: {
+      if (root.pendingApplyCombo.length > 0) {
+        root.pendingApplyCombo = ""
+        root.shortcutStatusError = true
+        root.shortcutStatus = strings.t("shortcutReadError")
+      } else if (root.savingCombo.length > 0) {
+        root.savingCombo = ""
+        root.shortcutStatusError = true
+        root.shortcutStatus = strings.t("shortcutWriteError")
+      }
+    }
   }
 
   function patchConfig(patch) {
@@ -147,26 +214,35 @@ Item {
     return true
   }
 
+  function commitShortcutWrite(existingText, combo) {
+    const res = ShortcutHelper.applyToggleBinding(existingText, combo)
+    if (!res || !res.ok) {
+      shortcutOpTimer.stop()
+      root.shortcutStatusError = true
+      root.shortcutStatus = (res && res.error === "ambiguous_markers")
+        ? strings.t("shortcutAmbiguousMarkers")
+        : strings.t("shortcutInvalid")
+      return
+    }
+    root.savingCombo = combo
+    shortcutOpTimer.restart()
+    bindingsFile.setText(res.content)
+  }
+
   function applyShortcut(rawCombo) {
+    if (root.applyingShortcut) return
     const clean = ShortcutHelper.sanitizeCombo(rawCombo)
     if (!clean) {
       root.shortcutStatusError = true
       root.shortcutStatus = strings.t("shortcutInvalid")
       return
     }
-    const existing = String(bindingsFile.text() || "")
-    const updated = ShortcutHelper.applyToggleBinding(existing, clean)
-    if (!updated) {
-      root.shortcutStatusError = true
-      root.shortcutStatus = strings.t("shortcutInvalid")
-      return
-    }
-    bindingsFile.setText(updated)
-    root.detectedShortcut = clean
-    root.shortcutDraft = clean
     root.shortcutStatusError = false
-    root.shortcutStatus = strings.t("shortcutApplied")
-    Util.execArgv(["hyprctl", "reload"])
+    root.shortcutStatus = ""
+    root.pendingApplyCombo = clean
+    root.bindingsLoadState = "loading"
+    shortcutOpTimer.restart()
+    bindingsFile.reload()
   }
 
   function previewAnimation() {
@@ -200,6 +276,7 @@ Item {
   function close() {
     root.opened = false
     root.recordingShortcut = false
+    root.pendingApplyCombo = ""
     root.shortcutStatus = ""
   }
 
@@ -610,7 +687,7 @@ Item {
               }
 
               Button {
-                text: strings.t("shortcutApply")
+                text: root.applyingShortcut ? strings.t("shortcutSaving") : strings.t("shortcutApply")
                 bordered: true
                 selected: true
                 foreground: Commons.Color.popups.text

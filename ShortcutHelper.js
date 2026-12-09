@@ -37,7 +37,7 @@ function sanitizeCombo(raw) {
       if (!ALLOWED_MODS[upper]) return ""
       normalized.push(upper === "CONTROL" ? "CTRL" : upper)
     } else {
-      normalized.push(token.length === 1 ? upper : upper)
+      normalized.push(upper)
     }
   }
   return normalized.join(" + ")
@@ -62,40 +62,110 @@ function detectToggleBinding(luaText) {
   return found
 }
 
-// Return updated bindings.lua content with a clean, idempotent managed block
-// that unbinds any prior conflict for the chosen combo and binds `omarchy toggle bar`.
+// Split text into logical lines while tracking newline convention and trailing newline.
+function splitLines(source) {
+  var eol = source.indexOf("\r\n") !== -1 ? "\r\n" : "\n"
+  if (source.length === 0) {
+    return { lines: [], eol: eol, hadTrailingNewline: false }
+  }
+  var normalized = source.replace(/\r\n/g, "\n")
+  var hadTrailingNewline = normalized.charAt(normalized.length - 1) === "\n"
+  var body = hadTrailingNewline ? normalized.slice(0, -1) : normalized
+  return {
+    lines: body.split("\n"),
+    eol: eol,
+    hadTrailingNewline: hadTrailingNewline
+  }
+}
+
+// Locate standalone marker lines (ignoring marker substrings embedded inside
+// unrelated comments, strings, or code).
+// Returns:
+//   { status: "none" }
+//   { status: "single", startIndex: <int>, endIndex: <int> }
+//   { status: "ambiguous" }
+function locateManagedBlock(lines) {
+  var starts = []
+  var ends = []
+  for (var i = 0; i < lines.length; i++) {
+    var trimmed = lines[i].trim()
+    if (trimmed === BLOCK_START) starts.push(i)
+    else if (trimmed === BLOCK_END) ends.push(i)
+  }
+  if (starts.length === 0 && ends.length === 0) {
+    return { status: "none" }
+  }
+  if (starts.length === 1 && ends.length === 1 && starts[0] < ends[0]) {
+    return { status: "single", startIndex: starts[0], endIndex: ends[0] }
+  }
+  return { status: "ambiguous" }
+}
+
+// Safely insert or replace the single well-formed standalone managed block.
+// Returns { ok: true, content: string } or { ok: false, error: "invalid_combo" | "ambiguous_markers" }.
 function applyToggleBinding(luaText, combo) {
   var clean = sanitizeCombo(combo)
-  if (!clean) return null
+  if (!clean) return { ok: false, error: "invalid_combo" }
 
   var source = String(luaText || "")
-  var block = [
+  var parsed = splitLines(source)
+  var loc = locateManagedBlock(parsed.lines)
+  if (loc.status === "ambiguous") {
+    return { ok: false, error: "ambiguous_markers" }
+  }
+
+  var blockLines = [
     BLOCK_START,
     'hl.unbind("' + clean + '")',
     'o.bind("' + clean + '", "Toggle Bar", "omarchy toggle bar")',
     BLOCK_END
-  ].join("\n")
+  ]
 
-  var startIdx = source.indexOf(BLOCK_START)
-  var endIdx = startIdx >= 0 ? source.indexOf(BLOCK_END, startIdx) : -1
-  if (startIdx >= 0 && endIdx > startIdx) {
-    var before = source.slice(0, startIdx)
-    var after = source.slice(endIdx + BLOCK_END.length)
-    return before + block + after
+  var nextLines
+  if (loc.status === "single") {
+    nextLines = parsed.lines.slice(0, loc.startIndex)
+      .concat(blockLines)
+      .concat(parsed.lines.slice(loc.endIndex + 1))
+  } else {
+    nextLines = parsed.lines.slice()
+    while (nextLines.length > 0 && nextLines[nextLines.length - 1].trim() === "") {
+      nextLines.pop()
+    }
+    if (nextLines.length > 0) nextLines.push("")
+    nextLines = nextLines.concat(blockLines)
   }
 
-  var trimmed = source.replace(/\s*$/, "")
-  return (trimmed.length > 0 ? trimmed + "\n\n" : "") + block + "\n"
+  return {
+    ok: true,
+    content: nextLines.join(parsed.eol) + parsed.eol
+  }
 }
 
+// Safely remove a single well-formed standalone managed block.
+// Returns { ok: true, content: string } or { ok: false, error: "ambiguous_markers" }.
 function removeManagedBinding(luaText) {
   var source = String(luaText || "")
-  var startIdx = source.indexOf(BLOCK_START)
-  var endIdx = startIdx >= 0 ? source.indexOf(BLOCK_END, startIdx) : -1
-  if (startIdx < 0 || endIdx <= startIdx) return source
-  var before = source.slice(0, startIdx).replace(/\n+$/, "")
-  var after = source.slice(endIdx + BLOCK_END.length).replace(/^\n+/, "")
-  if (!before) return after ? after + "\n" : ""
-  if (!after) return before + "\n"
-  return before + "\n\n" + after
+  var parsed = splitLines(source)
+  var loc = locateManagedBlock(parsed.lines)
+  if (loc.status === "ambiguous") {
+    return { ok: false, error: "ambiguous_markers" }
+  }
+  if (loc.status === "none") {
+    return { ok: true, content: source }
+  }
+
+  var before = parsed.lines.slice(0, loc.startIndex)
+  var after = parsed.lines.slice(loc.endIndex + 1)
+  while (before.length > 0 && before[before.length - 1].trim() === "") before.pop()
+  while (after.length > 0 && after[0].trim() === "") after.shift()
+
+  var nextLines
+  if (before.length === 0) nextLines = after
+  else if (after.length === 0) nextLines = before
+  else nextLines = before.concat([""], after)
+
+  return {
+    ok: true,
+    content: nextLines.length > 0 ? (nextLines.join(parsed.eol) + parsed.eol) : ""
+  }
 }
