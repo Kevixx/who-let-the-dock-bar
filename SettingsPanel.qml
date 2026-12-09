@@ -29,6 +29,7 @@ Item {
   property bool shortcutStatusError: false
   property bool previewingHide: false
   property bool recordingShortcut: false
+  property var activeSlider: null
   property string bindingsLoadState: "idle"
   property string bindingsContent: ""
   property string pendingApplyCombo: ""
@@ -265,6 +266,7 @@ Item {
   function open(payloadJson) {
     configFile.reload()
     bindingsFile.reload()
+    root.activeSlider = null
     root.shortcutStatus = ""
     root.shortcutStatusError = false
     root.opened = true
@@ -276,6 +278,7 @@ Item {
   function close() {
     root.opened = false
     root.recordingShortcut = false
+    root.activeSlider = null
     root.pendingApplyCombo = ""
     root.shortcutStatus = ""
   }
@@ -303,36 +306,97 @@ Item {
     required property real maximum
     property real step: 1
     property bool integer: true
+    readonly property bool unlocked: root.activeSlider === sliderRow
     signal valueEdited(real nextValue)
 
     Layout.fillWidth: true
     spacing: Style.space(2)
 
-    RowLayout {
+    Item {
       Layout.fillWidth: true
-      PlainText {
-        text: sliderRow.label
-        Layout.fillWidth: true
+      implicitHeight: headerRow.implicitHeight
+
+      RowLayout {
+        id: headerRow
+        anchors.fill: parent
+        spacing: Style.space(6)
+
+        PlainText {
+          text: sliderRow.label
+          Layout.fillWidth: true
+        }
+        PlainText {
+          visible: sliderRow.unlocked
+          text: strings.t("sliderUnlockedHint")
+          color: Util.alpha(Commons.Color.accent, 0.78)
+          font.pixelSize: Style.font.caption
+        }
+        PlainText {
+          text: sliderRow.valueText
+          font.bold: sliderRow.unlocked
+          color: sliderRow.unlocked ? Commons.Color.accent : Util.alpha(Commons.Color.popups.text, 0.72)
+          font.pixelSize: Style.font.caption
+        }
       }
-      PlainText {
-        text: sliderRow.valueText
-        color: Util.alpha(Commons.Color.popups.text, 0.72)
-        font.pixelSize: Style.font.caption
+
+      MouseArea {
+        anchors.fill: parent
+        cursorShape: Qt.PointingHandCursor
+        onWheel: function(wheel) { wheel.accepted = false }
+        onClicked: root.activeSlider = sliderRow.unlocked ? null : sliderRow
       }
     }
 
-    PanelSlider {
+    Item {
       Layout.fillWidth: true
-      value: sliderRow.value
-      minimum: sliderRow.minimum
-      maximum: sliderRow.maximum
-      step: sliderRow.step
-      integer: sliderRow.integer
-      fillColor: Commons.Color.accent
-      knobColor: Commons.Color.popups.text
-      trackColor: Util.alpha(Commons.Color.popups.text, 0.16)
-      onMoved: function(v) { sliderRow.valueEdited(v) }
-      onReleased: function(v) { sliderRow.valueEdited(v) }
+      implicitHeight: sliderControl.implicitHeight + Style.space(4)
+
+      Rectangle {
+        anchors.fill: parent
+        radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(6)) : 0
+        color: sliderRow.unlocked ? Util.alpha(Commons.Color.accent, 0.08) : "transparent"
+        border.width: sliderRow.unlocked ? 1 : 0
+        border.color: Util.alpha(Commons.Color.accent, 0.38)
+
+        Behavior on color {
+          ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+        }
+      }
+
+      PanelSlider {
+        id: sliderControl
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.leftMargin: Style.space(4)
+        anchors.rightMargin: Style.space(4)
+        enabled: sliderRow.unlocked
+        opacity: sliderRow.unlocked ? 1.0 : 0.62
+        value: sliderRow.value
+        minimum: sliderRow.minimum
+        maximum: sliderRow.maximum
+        step: sliderRow.step
+        integer: sliderRow.integer
+        fillColor: Commons.Color.accent
+        knobColor: Commons.Color.popups.text
+        trackColor: Util.alpha(Commons.Color.popups.text, 0.16)
+        onMoved: function(v) { sliderRow.valueEdited(v) }
+        onReleased: function(v) { sliderRow.valueEdited(v) }
+
+        Behavior on opacity {
+          NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+        }
+      }
+
+      // Locked shield: lets wheel events pass through to bodyScroll so scrolling
+      // the panel never changes a slider until the user clicks to unlock it.
+      MouseArea {
+        anchors.fill: parent
+        visible: !sliderRow.unlocked
+        cursorShape: Qt.PointingHandCursor
+        onWheel: function(wheel) { wheel.accepted = false }
+        onClicked: root.activeSlider = sliderRow
+      }
     }
   }
 
@@ -432,11 +496,33 @@ Item {
           NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
         }
 
-        // Prevent clicks inside the card from closing the scrim.
+        // Prevent clicks inside the card from closing the scrim, and re-lock any
+        // active slider when clicking empty space.
         MouseArea {
           anchors.fill: parent
           acceptedButtons: Qt.AllButtons
-          onClicked: {}
+          onClicked: root.activeSlider = null
+        }
+
+        // Passive press observer sitting above Flickable and all child controls:
+        // sees every click anywhere inside the card without stealing grabs,
+        // and immediately re-locks any active slider when clicking outside it.
+        Item {
+          anchors.fill: parent
+          z: 999
+
+          PointHandler {
+            acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+            grabPermissions: PointerHandler.TakeOverForbidden
+            onActiveChanged: {
+              if (!active || !root.activeSlider) return
+              const p = point.position
+              const local = root.activeSlider.mapFromItem(card, p.x, p.y)
+              if (local.x < 0 || local.y < 0 || local.x > root.activeSlider.width || local.y > root.activeSlider.height) {
+                root.activeSlider = null
+              }
+            }
+          }
         }
 
         // --- Header ---

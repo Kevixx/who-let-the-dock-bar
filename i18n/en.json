@@ -65,6 +65,7 @@
   "shortcutWriteError": "Failed to write bindings.lua — original file preserved.",
   "shortcutBackupNote": "Writes a managed block to ~/.config/hypr/bindings.lua only when you click Apply.",
   "resetDefaults": "Reset Defaults",
+  "sliderUnlockedHint": "scroll / drag",
   "close": "Close",
   "newWindow": "New Window",
   "keepInDock": "Keep in Dock",
