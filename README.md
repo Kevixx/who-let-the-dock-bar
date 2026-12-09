@@ -1,5 +1,4 @@
-# Who Let The Dock Bar
-
+# Customize Navigation Bar
 A floating pill status bar for **Omarchy 4.5 / 4.6+** with a merged app dock, smooth slide up/down show & hide animations, live visual customization, and built-in toggle shortcut setup — all running natively inside `omarchy-shell` (no second Quickshell process).
 
 - **Plugin ID:** `io.github.kevixx.who-let-the-dock-bar`
