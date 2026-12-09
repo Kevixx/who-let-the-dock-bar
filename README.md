@@ -46,11 +46,11 @@ If you want to hide the standalone Omarchy dock now that it is merged into the b
 omarchy dock visibility off
 ```
 
-### Manual install
+### Local install (from a downloaded copy)
+
+Download and place this repository at `~/.config/omarchy/plugins/io.github.kevixx.who-let-the-dock-bar`, then register and activate it:
 
 ```bash
-git clone https://github.com/kevixx/who-let-the-dock-bar.git \
-  ~/.config/omarchy/plugins/io.github.kevixx.who-let-the-dock-bar
 omarchy-shell shell rescanPlugins
 omarchy bar use io.github.kevixx.who-let-the-dock-bar
 ```
