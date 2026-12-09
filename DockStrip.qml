@@ -777,24 +777,54 @@ Item {
 
   property bool menuOpen: false
   property string menuKey: ""
-  property Item menuAnchor: null
-  readonly property var menuItem: root.menuKey ? root.itemFor(root.menuKey) : null
-  readonly property bool menuHasEntry: !!root.menuItem && !!root.entryFor(root.menuItem)
-  readonly property bool menuRunning: !!root.menuItem && root.menuItem.windows.length > 0
-  readonly property int menuPinIndex: root.menuItem && root.menuItem.pinned ? root.pinnedKeys.indexOf(root.menuItem.key) : -1
+  // Frozen snapshot of the opened app's menu state so the PopupCard never
+  // collapses or blanks out during its 120 ms close fade (e.g. after Remove from Dock).
+  property var menuSnapshot: null
+  readonly property bool menuHasEntry: !!root.menuSnapshot && root.menuSnapshot.hasEntry === true
+  readonly property bool menuRunning: !!root.menuSnapshot && root.menuSnapshot.running === true
+  readonly property bool menuPinned: !!root.menuSnapshot && root.menuSnapshot.pinned === true
+  readonly property int menuPinIndex: root.menuSnapshot ? Number(root.menuSnapshot.pinIndex) : -1
+  readonly property int menuPinnedCount: root.menuSnapshot ? Number(root.menuSnapshot.pinnedCount) : 0
 
   function openMenu(key, anchor) {
     if (!key) return
+    const item = root.itemFor(key)
+    if (!item) return
     if (root.bar && typeof root.bar.hideTooltip === "function") root.bar.hideTooltip(anchor)
+    if (anchor) {
+      const pt = root.mapFromItem(anchor, 0, 0)
+      menuAnchorProxy.x = Math.round(pt.x)
+      menuAnchorProxy.y = Math.round(pt.y)
+      menuAnchorProxy.width = anchor.width
+      menuAnchorProxy.height = anchor.height
+    } else {
+      menuAnchorProxy.x = 0
+      menuAnchorProxy.y = 0
+      menuAnchorProxy.width = root.width
+      menuAnchorProxy.height = root.height
+    }
     root.menuKey = key
-    root.menuAnchor = anchor
+    root.menuSnapshot = {
+      key: item.key,
+      name: root.displayNameFor(item),
+      hasEntry: !!root.entryFor(item),
+      running: item.windows.length > 0,
+      pinned: !!item.pinned,
+      pinIndex: item.pinned ? root.pinnedKeys.indexOf(item.key) : -1,
+      pinnedCount: root.pinnedKeys.length
+    }
     root.menuOpen = true
+    if (contextMenu.visible && contextMenu.anchor && typeof contextMenu.anchor.updateAnchor === "function")
+      contextMenu.anchor.updateAnchor()
   }
 
   function close() {
     root.menuOpen = false
+  }
+
+  function clearMenuState() {
     root.menuKey = ""
-    root.menuAnchor = null
+    root.menuSnapshot = null
   }
 
   Component.onCompleted: {
@@ -1532,12 +1562,20 @@ Item {
 
   // --- Right-click context menu ---
 
+  // Persistent anchor geometry inside the dock so removing an app icon never
+  // destroys the popup's anchor item and teleports the fading card to dock center.
+  Item {
+    id: menuAnchorProxy
+    z: -10
+  }
+
   PopupCard {
     id: contextMenu
-    anchorItem: root.menuAnchor || root
+    anchorItem: menuAnchorProxy
     bar: root.bar
     owner: root
-    open: root.menuOpen && !!root.menuItem
+    open: root.menuOpen && !!root.menuSnapshot
+    onVisibleChanged: if (!visible && !root.menuOpen) root.clearMenuState()
     padding: Style.spacing.sm
     readonly property real widestRow: {
       let w = menuHeaderText.implicitWidth + Style.spacing.controlPaddingX * 2
@@ -1569,7 +1607,7 @@ Item {
           anchors.rightMargin: Style.spacing.controlPaddingX
           textFormat: Text.PlainText
           elide: Text.ElideRight
-          text: root.displayNameFor(root.menuItem)
+          text: root.menuSnapshot ? root.menuSnapshot.name : ""
           color: Util.alpha(Commons.Color.popups.text, 0.65)
           font.family: Style.font.family
           font.pixelSize: Style.font.caption
@@ -1581,17 +1619,19 @@ Item {
         visible: root.menuHasEntry && root.menuRunning
         text: strings.t("newWindow")
         onTriggered: {
-          if (root.menuItem) root.launch(root.menuItem)
+          const item = root.menuSnapshot ? root.itemFor(root.menuSnapshot.key) : null
           root.close()
+          if (item) root.launch(item)
         }
       }
 
       PopupMenuRow {
         visible: root.menuHasEntry
-        text: root.menuItem && root.menuItem.pinned ? strings.t("removeFromDock") : strings.t("keepInDock")
+        text: root.menuPinned ? strings.t("removeFromDock") : strings.t("keepInDock")
         onTriggered: {
-          if (root.menuItem) root.setPinned(root.menuItem.key, !root.menuItem.pinned)
+          const snap = root.menuSnapshot
           root.close()
+          if (snap) root.setPinned(snap.key, !snap.pinned)
         }
       }
 
@@ -1599,17 +1639,19 @@ Item {
         visible: root.menuPinIndex > 0
         text: root.vertical ? strings.t("moveUp") : strings.t("moveLeft")
         onTriggered: {
-          if (root.menuItem) root.shiftPinned(root.menuItem.key, -1)
+          const snap = root.menuSnapshot
           root.close()
+          if (snap) root.shiftPinned(snap.key, -1)
         }
       }
 
       PopupMenuRow {
-        visible: root.menuPinIndex >= 0 && root.menuPinIndex < root.pinnedKeys.length - 1
+        visible: root.menuPinIndex >= 0 && root.menuPinIndex < root.menuPinnedCount - 1
         text: root.vertical ? strings.t("moveDown") : strings.t("moveRight")
         onTriggered: {
-          if (root.menuItem) root.shiftPinned(root.menuItem.key, 1)
+          const snap = root.menuSnapshot
           root.close()
+          if (snap) root.shiftPinned(snap.key, 1)
         }
       }
 
@@ -1617,8 +1659,9 @@ Item {
         visible: root.menuRunning
         text: strings.t("quit")
         onTriggered: {
-          if (root.menuItem) root.quit(root.menuItem)
+          const item = root.menuSnapshot ? root.itemFor(root.menuSnapshot.key) : null
           root.close()
+          if (item) root.quit(item)
         }
       }
     }
