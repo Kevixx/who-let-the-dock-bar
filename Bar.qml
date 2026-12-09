@@ -2664,7 +2664,7 @@ Item {
       readonly property real visibleAlpha: root.fadeOnHide ? Math.max(0, 1 - barWindow.hideProgress) : 1
 
       opacity: (barWindow.settle === "" && !barWindow.resizeDue) ? visibleAlpha : 0
-      readonly property real pillRadius: ConfigStore.resolveRadius(root.dockBarConfig, Math.min(width, height), Style.space(Number(root.dockBarConfig.cornerRadius || 12)))
+      readonly property real pillRadius: ConfigStore.resolveRadius(root.dockBarConfig, Math.min(width, height), Style.space(root.dockBarConfig.cornerRadius !== undefined ? Number(root.dockBarConfig.cornerRadius) : 28))
       readonly property real topLeftRadius: root.cornerTopLeft ? pillRadius : 0
       readonly property real topRightRadius: root.cornerTopRight ? pillRadius : 0
       readonly property real bottomLeftRadius: root.cornerBottomLeft ? pillRadius : 0

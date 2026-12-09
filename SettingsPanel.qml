@@ -9,7 +9,7 @@ import qs.Ui
 import "lib/ConfigStore.js" as ConfigStore
 import "lib/ShortcutHelper.js" as ShortcutHelper
 
-// Live customization panel for Navigation Bar.
+// Live customization panel for Nav Bar.
 // Summoned via:
 //   - Clicking the tune icon in the bar
 //   - Right-clicking empty bar space
@@ -1033,8 +1033,7 @@ Item {
                 accent: Commons.Color.accent
                 options: [
                   { value: "auto", label: strings.t("lengthMode.auto") },
-                  { value: "fixed", label: strings.t("lengthMode.fixed") },
-                  { value: "full", label: strings.t("lengthMode.full") }
+                  { value: "fixed", label: strings.t("lengthMode.fixed") }
                 ]
                 onChanged: function(val) { root.patchConfig({ lengthMode: val }) }
               }
@@ -1070,27 +1069,7 @@ Item {
               }
             }
 
-            ColumnLayout {
-              Layout.fillWidth: true
-              spacing: Style.space(6)
-
-              PlainText { text: strings.t("cornerMode") }
-
-              ButtonGroup {
-                value: root.cfg.cornerMode
-                foreground: Commons.Color.popups.text
-                accent: Commons.Color.accent
-                options: [
-                  { value: "pill", label: strings.t("cornerMode.pill") },
-                  { value: "custom", label: strings.t("cornerMode.custom") },
-                  { value: "sharp", label: strings.t("cornerMode.sharp") }
-                ]
-                onChanged: function(val) { root.patchConfig({ cornerMode: val }) }
-              }
-            }
-
             SliderRow {
-              visible: root.cfg.cornerMode === "custom"
               label: strings.t("cornerRadius")
               valueText: Commons.I18n.formatNumber(root.cfg.cornerRadius) + " px"
               value: root.cfg.cornerRadius
@@ -1101,7 +1080,6 @@ Item {
             }
 
             ColumnLayout {
-              visible: root.cfg.cornerMode !== "sharp"
               Layout.fillWidth: true
               spacing: Style.space(6)
 

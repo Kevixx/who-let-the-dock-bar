@@ -11,6 +11,8 @@ test("defaults return valid schema v1 configuration", () => {
   assert.equal(cfg.lengthMode, "auto");
   assert.equal(cfg.barAlignment, "center");
   assert.equal(cfg.backgroundOpacity, -1);
+  assert.equal(cfg.cornerRadius, 28);
+  assert.equal("cornerMode" in cfg, false);
   assert.equal(cfg.cornerTopLeft, true);
   assert.equal(cfg.cornerTopRight, true);
   assert.equal(cfg.cornerBottomLeft, true);
@@ -37,7 +39,6 @@ test("normalize clamps out-of-range numeric fields and invalid enums", () => {
     offsetBottom: 0,
     offsetLeft: 16,
     offsetRight: -2,
-    cornerMode: "blob",
     cornerRadius: 99,
     cornerTopLeft: false,
     cornerBottomRight: false,
@@ -58,7 +59,6 @@ test("normalize clamps out-of-range numeric fields and invalid enums", () => {
   assert.equal(cfg.offsetBottom, 0);
   assert.equal(cfg.offsetLeft, 16);
   assert.equal(cfg.offsetRight, 0);
-  assert.equal(cfg.cornerMode, "pill");
   assert.equal(cfg.cornerRadius, 28);
   assert.equal(cfg.cornerTopLeft, false);
   assert.equal(cfg.cornerTopRight, true);
@@ -70,12 +70,20 @@ test("normalize clamps out-of-range numeric fields and invalid enums", () => {
   assert.equal(cfg.dockIconScale, 0.82);
 });
 
-test("normalize migrates legacy single offset to all four sides", () => {
+test("normalize migrates legacy single offset, cornerMode, and full lengthMode", () => {
   const cfg = ConfigStore.normalize({ offset: 12 });
   assert.equal(cfg.offsetTop, 12);
   assert.equal(cfg.offsetRight, 12);
   assert.equal(cfg.offsetBottom, 12);
   assert.equal(cfg.offsetLeft, 12);
+
+  assert.equal(ConfigStore.normalize({ cornerMode: "sharp", cornerRadius: 12 }).cornerRadius, 0);
+  assert.equal(ConfigStore.normalize({ cornerMode: "pill", cornerRadius: 12 }).cornerRadius, 28);
+  assert.equal(ConfigStore.normalize({ cornerMode: "custom", cornerRadius: 10 }).cornerRadius, 10);
+
+  const migratedFull = ConfigStore.normalize({ lengthMode: "full", lengthPercent: 60 });
+  assert.equal(migratedFull.lengthMode, "fixed");
+  assert.equal(migratedFull.lengthPercent, 100);
 });
 
 test("backgroundOpacity preserves 0% transparent and -1 auto", () => {
@@ -109,12 +117,12 @@ test("parseJson and serialize round-trip safely and reject malformed/oversized J
 });
 
 test("resolveRadius and resolvePillLength compute exact bounds", () => {
-  assert.equal(ConfigStore.resolveRadius({ cornerMode: "sharp" }, 40, 12), 0);
-  assert.equal(ConfigStore.resolveRadius({ cornerMode: "pill" }, 40, 12), 20);
-  assert.equal(ConfigStore.resolveRadius({ cornerMode: "custom" }, 40, 12), 12);
-  assert.equal(ConfigStore.resolveRadius({ cornerMode: "custom" }, 40, 30), 20);
+  assert.equal(ConfigStore.resolveRadius({ cornerRadius: 0 }, 40, 0), 0);
+  assert.equal(ConfigStore.resolveRadius({ cornerRadius: 12 }, 40, 12), 12);
+  assert.equal(ConfigStore.resolveRadius({ cornerRadius: 28 }, 40, 28), 20);
+  assert.equal(ConfigStore.resolveRadius({ cornerRadius: 28 }, 56, 28), 28);
 
-  assert.equal(ConfigStore.resolvePillLength({ lengthMode: "full" }, 500, 1800, 34), 1800);
+  assert.equal(ConfigStore.resolvePillLength({ lengthMode: "fixed", lengthPercent: 100 }, 500, 1800, 34), 1800);
   assert.equal(ConfigStore.resolvePillLength({ lengthMode: "auto" }, 500, 1800, 34), 500);
   assert.equal(ConfigStore.resolvePillLength({ lengthMode: "auto" }, 2400, 1800, 34), 1800);
   assert.equal(ConfigStore.resolvePillLength({ lengthMode: "fixed", lengthPercent: 50 }, 500, 1800, 34), 900);

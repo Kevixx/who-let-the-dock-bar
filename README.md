@@ -1,4 +1,4 @@
-# Customize Navigation Bar
+# Customize Nav Bar
 A floating pill status bar for **Omarchy 4.5 / 4.6+** with a merged app dock, smooth slide up/down show & hide animations, live visual customization, and built-in toggle shortcut setup — all running natively inside `omarchy-shell` (no second Quickshell process).
 
 - **Plugin ID:** `io.github.kevixx.who-let-the-dock-bar`
@@ -10,9 +10,9 @@ A floating pill status bar for **Omarchy 4.5 / 4.6+** with a merged app dock, sm
 - **Floating Pill Styling:** Centered floating bar that adapts smoothly to your active Omarchy theme and bar background (`none` transparent, `glassy`, or `opaque`).
 - **Live Visual Customization Panel:** Adjust settings with immediate live preview (no restart needed):
   - **Height** (`24–56 px`)
-  - **Length Mode** (`Auto Fit`, `Custom %`, or `Full Width`) and **Bar Alignment** (`Left`, `Center`, or `Right` horizontally; `Top`, `Center`, or `Bottom` vertically)
+  - **Length Mode** (`Auto Fit` or `Custom %` up to `100%` full width) and **Bar Alignment** (`Left`, `Center`, or `Right` horizontally; `Top`, `Center`, or `Bottom` vertically)
   - **Edge Offset** (independent `0–48 px` **Top**, **Bottom**, **Left**, and **Right** margins)
-  - **Corner Radius** (`Pill`, `Custom px`, or `Sharp`) with independent **Top Left**, **Top Right**, **Bottom Left**, and **Bottom Right** toggles
+  - **Corner Radius** (`0–28 px`, default `28 px` full pill) with independent **Top Left**, **Top Right**, **Bottom Left**, and **Bottom Right** toggles
   - **Background Opacity** (`Auto` following your Omarchy Clear/Glassy/Opaque style, or custom `0–100%` without dimming bar icons/text)
   - **Section Gap & End Padding**
   - **Overlay vs. Exclusive Zone** (let windows extend behind the pill or reserve bar space)
@@ -38,7 +38,7 @@ A floating pill status bar for **Omarchy 4.5 / 4.6+** with a merged app dock, sm
 omarchy plugin add https://github.com/kevixx/who-let-the-dock-bar --enable
 ```
 
-On first load, the draggable **Navigation Bar** settings icon (`󰘮`) is placed in the right section of your bar so you can drag it anywhere between navbar icons, move it into the tray drawer, drag it off the bar, or toggle it back on from the Settings panel.
+On first load, the draggable **Nav Bar** settings icon (`󰘮`) is placed in the right section of your bar so you can drag it anywhere between navbar icons, move it into the tray drawer, drag it off the bar, or toggle it back on from the Settings panel.
 
 **Merge App Dock into Bar** is off by default so your standalone Omarchy dock stays untouched until you turn it on in the Settings panel (toggling it automatically hides the standalone dock when merged and restores it when unmerged).
 
@@ -57,7 +57,7 @@ omarchy bar use io.github.kevixx.who-let-the-dock-bar
 
 Open the live Settings panel in any of three ways:
 
-1. Click the draggable **Navigation Bar** sliders icon (`󰘮`) wherever you placed it on the bar (or drag it between other navbar icons, into the tray, or off the bar).
+1. Click the draggable **Nav Bar** sliders icon (`󰘮`) wherever you placed it on the bar (or drag it between other navbar icons, into the tray, or off the bar).
 2. **Right-click empty space** anywhere on the bar.
 3. Run via IPC (or bind to a hotkey):
    ```bash
@@ -104,8 +104,7 @@ All customization options are stored in `~/.config/omarchy/who-let-the-dock-bar.
   "offsetRight": 4,
   "offsetBottom": 4,
   "offsetLeft": 4,
-  "cornerMode": "pill",
-  "cornerRadius": 12,
+  "cornerRadius": 28,
   "cornerTopLeft": true,
   "cornerTopRight": true,
   "cornerBottomLeft": true,

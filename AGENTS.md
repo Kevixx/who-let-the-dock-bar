@@ -1,4 +1,4 @@
-# AGENTS.md — Engineering Guide for Navigation Bar
+# AGENTS.md — Engineering Guide for Nav Bar
 
 This document defines the architecture, coding principles, Omarchy 4.5 / 4.6+ & Marketplace rules, and automated verification workflow for `io.github.kevixx.who-let-the-dock-bar`.
 
