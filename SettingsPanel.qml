@@ -6,8 +6,8 @@ import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
-import "ConfigStore.js" as ConfigStore
-import "ShortcutHelper.js" as ShortcutHelper
+import "lib/ConfigStore.js" as ConfigStore
+import "lib/ShortcutHelper.js" as ShortcutHelper
 
 // Live customization panel for Who Let The Dock Bar.
 // Summoned via:

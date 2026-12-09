@@ -1,0 +1,120 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { loadLib } from "./load-lib.mjs";
+
+const ConfigStore = loadLib("ConfigStore.js");
+
+test("defaults return valid schema v1 configuration", () => {
+  const cfg = ConfigStore.defaults();
+  assert.equal(cfg.version, 1);
+  assert.equal(cfg.visibilityMode, "manual");
+  assert.equal(cfg.lengthMode, "auto");
+  assert.equal(cfg.barAlignment, "center");
+  assert.equal(cfg.backgroundOpacity, -1);
+  assert.equal(cfg.cornerTopLeft, true);
+  assert.equal(cfg.cornerTopRight, true);
+  assert.equal(cfg.cornerBottomLeft, true);
+  assert.equal(cfg.cornerBottomRight, true);
+  assert.equal(cfg.offset, 4);
+  assert.equal(cfg.offsetTop, 4);
+  assert.equal(cfg.offsetRight, 4);
+  assert.equal(cfg.offsetBottom, 4);
+  assert.equal(cfg.offsetLeft, 4);
+});
+
+test("normalize clamps out-of-range numeric fields and invalid enums", () => {
+  const cfg = ConfigStore.normalize({
+    visibilityMode: "invalid",
+    autoHideDelay: 99,
+    height: 2,
+    lengthMode: "giant",
+    lengthPercent: 10,
+    barAlignment: "diagonal",
+    offset: -5,
+    offsetTop: 100,
+    offsetBottom: 0,
+    offsetLeft: 16,
+    offsetRight: -2,
+    cornerMode: "blob",
+    cornerRadius: 99,
+    cornerTopLeft: false,
+    cornerBottomRight: false,
+    backgroundOpacity: 150,
+    sectionGap: -10,
+    endPadding: 99,
+    dockIconScale: 5.0
+  });
+
+  assert.equal(cfg.visibilityMode, "manual");
+  assert.equal(cfg.autoHideDelay, 15.0);
+  assert.equal(cfg.height, 24);
+  assert.equal(cfg.lengthMode, "auto");
+  assert.equal(cfg.lengthPercent, 35);
+  assert.equal(cfg.barAlignment, "center");
+  assert.equal(cfg.offset, 0);
+  assert.equal(cfg.offsetTop, 48);
+  assert.equal(cfg.offsetBottom, 0);
+  assert.equal(cfg.offsetLeft, 16);
+  assert.equal(cfg.offsetRight, 0);
+  assert.equal(cfg.cornerMode, "pill");
+  assert.equal(cfg.cornerRadius, 28);
+  assert.equal(cfg.cornerTopLeft, false);
+  assert.equal(cfg.cornerTopRight, true);
+  assert.equal(cfg.cornerBottomLeft, true);
+  assert.equal(cfg.cornerBottomRight, false);
+  assert.equal(cfg.backgroundOpacity, 100);
+  assert.equal(cfg.sectionGap, 0);
+  assert.equal(cfg.endPadding, 24);
+  assert.equal(cfg.dockIconScale, 0.82);
+});
+
+test("normalize migrates legacy single offset to all four sides", () => {
+  const cfg = ConfigStore.normalize({ offset: 12 });
+  assert.equal(cfg.offsetTop, 12);
+  assert.equal(cfg.offsetRight, 12);
+  assert.equal(cfg.offsetBottom, 12);
+  assert.equal(cfg.offsetLeft, 12);
+});
+
+test("backgroundOpacity preserves 0% transparent and -1 auto", () => {
+  assert.equal(ConfigStore.normalize({ backgroundOpacity: 0 }).backgroundOpacity, 0);
+  assert.equal(ConfigStore.normalize({ backgroundOpacity: -1 }).backgroundOpacity, -1);
+  assert.equal(ConfigStore.normalize({ backgroundOpacity: null }).backgroundOpacity, -1);
+  assert.equal(ConfigStore.normalize({ backgroundOpacity: 35 }).backgroundOpacity, 35);
+});
+
+test("sectionGap accepts 0 through 32", () => {
+  assert.equal(ConfigStore.normalize({ sectionGap: 0 }).sectionGap, 0);
+  assert.equal(ConfigStore.normalize({ sectionGap: 32 }).sectionGap, 32);
+  assert.equal(ConfigStore.normalize({ sectionGap: 60 }).sectionGap, 32);
+});
+
+test("parseJson and serialize round-trip safely and reject malformed/oversized JSON", () => {
+  const patched = ConfigStore.withPatch(ConfigStore.defaults(), {
+    visibilityMode: "timed",
+    barAlignment: "start",
+    offsetBottom: 0,
+    offsetLeft: 0,
+    cornerTopRight: true,
+    cornerTopLeft: false,
+    backgroundOpacity: 60
+  });
+  const roundTripped = ConfigStore.parseJson(ConfigStore.serialize(patched));
+  assert.deepEqual(roundTripped, patched);
+
+  assert.deepEqual(ConfigStore.parseJson("{broken"), ConfigStore.defaults());
+  assert.deepEqual(ConfigStore.parseJson("x".repeat(70000)), ConfigStore.defaults());
+});
+
+test("resolveRadius and resolvePillLength compute exact bounds", () => {
+  assert.equal(ConfigStore.resolveRadius({ cornerMode: "sharp" }, 40, 12), 0);
+  assert.equal(ConfigStore.resolveRadius({ cornerMode: "pill" }, 40, 12), 20);
+  assert.equal(ConfigStore.resolveRadius({ cornerMode: "custom" }, 40, 12), 12);
+  assert.equal(ConfigStore.resolveRadius({ cornerMode: "custom" }, 40, 30), 20);
+
+  assert.equal(ConfigStore.resolvePillLength({ lengthMode: "full" }, 500, 1800, 34), 1800);
+  assert.equal(ConfigStore.resolvePillLength({ lengthMode: "auto" }, 500, 1800, 34), 500);
+  assert.equal(ConfigStore.resolvePillLength({ lengthMode: "auto" }, 2400, 1800, 34), 1800);
+  assert.equal(ConfigStore.resolvePillLength({ lengthMode: "fixed", lengthPercent: 50 }, 500, 1800, 34), 900);
+  assert.equal(ConfigStore.resolvePillLength({ lengthMode: "fixed", lengthPercent: 50 }, 1100, 1800, 34), 1100);
+});

@@ -9,8 +9,9 @@ import QtQml.Models
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
-import "BarModel.js" as BarModel
-import "ConfigStore.js" as ConfigStore
+import "lib/BarModel.js" as BarModel
+import "lib/ConfigStore.js" as ConfigStore
+import "components"
 
 Item {
   id: root

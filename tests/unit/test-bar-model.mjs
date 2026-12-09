@@ -1,0 +1,61 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { loadLib } from "./load-lib.mjs";
+
+const BarModel = loadLib("BarModel.js");
+
+test("normalizePosition falls back to top for unknown edges", () => {
+  assert.equal(BarModel.normalizePosition("bottom"), "bottom");
+  assert.equal(BarModel.normalizePosition("left"), "left");
+  assert.equal(BarModel.normalizePosition("diagonal"), "top");
+});
+
+test("slotEdge assigns firstEdge and lastEdge on center sections", () => {
+  assert.equal(BarModel.slotEdge(3, 0, "center", "end", "start"), "end");
+  assert.equal(BarModel.slotEdge(3, 1, "center", "end", "start"), "center");
+  assert.equal(BarModel.slotEdge(3, 2, "center", "end", "start"), "start");
+  assert.equal(BarModel.slotEdge(1, 0, "center", "end", "start"), "center");
+});
+
+test("layoutWidgets assigns stable keys across section updates", () => {
+  const memo = {};
+  const first = BarModel.layoutWidgets({
+    left: [{ id: "omarchy.menu" }],
+    center: [{ id: "omarchy.clock" }],
+    right: [{ id: "omarchy.tray" }, { id: "io.github.kevixx.who-let-the-dock-bar" }]
+  }, memo);
+
+  const second = BarModel.layoutWidgets({
+    left: [{ id: "omarchy.menu" }, { id: "io.github.kevixx.who-let-the-dock-bar" }],
+    center: [{ id: "omarchy.clock" }],
+    right: [{ id: "omarchy.tray" }]
+  }, memo);
+
+  assert.equal(first.sections.right[1], second.sections.left[1]);
+});
+
+test("moveEntry and removeEntry mutate layout cleanly", () => {
+  const cfg = {
+    bar: {
+      layout: {
+        left: [{ id: "omarchy.menu" }],
+        right: [{ id: "omarchy.tray" }, { id: "io.github.kevixx.who-let-the-dock-bar" }]
+      }
+    }
+  };
+  const moved = BarModel.moveEntry(cfg, {
+    from: { region: "right", index: 1, id: "io.github.kevixx.who-let-the-dock-bar" },
+    to: { region: "left", index: 1 }
+  });
+  assert.equal(moved, true);
+  assert.deepEqual(cfg.bar.layout.left.map((e) => e.id), ["omarchy.menu", "io.github.kevixx.who-let-the-dock-bar"]);
+
+  const removed = BarModel.removeEntry(cfg, { region: "left", index: 1, id: "io.github.kevixx.who-let-the-dock-bar" });
+  assert.equal(removed, true);
+  assert.deepEqual(cfg.bar.layout.left.map((e) => e.id), ["omarchy.menu"]);
+});
+
+test("dragDistanceOutside returns 0 inside strip and positive distance outside", () => {
+  assert.equal(BarModel.dragDistanceOutside({ x: 100, y: 20 }, 1000, 40), 0);
+  assert.equal(BarModel.dragDistanceOutside({ x: 100, y: 70 }, 1000, 40), 30);
+});

@@ -5,8 +5,8 @@ import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
-import "AppSearch.js" as AppSearch
-import "DockLogic.js" as DockLogic
+import "../lib/AppSearch.js" as AppSearch
+import "../lib/DockLogic.js" as DockLogic
 
 // Every app on one grid, integrated with Who Let The Dock Bar.
 // Type to narrow, arrows to move, Enter to launch, or drag any app straight
@@ -57,7 +57,7 @@ Item {
 
   Commons.Translations {
     id: strings
-    directory: Qt.resolvedUrl("i18n")
+    directory: Qt.resolvedUrl("../i18n")
   }
 
   function loadConfiguredHides(rawText) {

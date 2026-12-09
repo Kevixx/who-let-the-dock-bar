@@ -6,7 +6,7 @@ import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
-import "DockLogic.js" as DockLogic
+import "../lib/DockLogic.js" as DockLogic
 
 // Embedded app dock strip rendered inside Who Let The Dock Bar.
 // Syncs pinned apps with Omarchy's native `dock.pinned` config in shell.json,
@@ -92,7 +92,7 @@ Item {
 
   Commons.Translations {
     id: strings
-    directory: Qt.resolvedUrl("i18n")
+    directory: Qt.resolvedUrl("../i18n")
   }
 
   // --- Shell config & pinned apps sync ---

@@ -130,6 +130,24 @@ All customization options are stored in `~/.config/omarchy/who-let-the-dock-bar.
 }
 ```
 
+## Project Structure & Testing
+
+```text
+├── Bar.qml, SettingsPanel.qml, BarWidget.qml   # Omarchy plugin entry points
+├── components/                                  # Reusable QML UI (DockStrip, BarAppGrid)
+├── lib/                                         # Pure JS logic (ConfigStore, BarModel, DockLogic, AppSearch, ShortcutHelper)
+├── i18n/                                        # Translation catalogs
+├── tests/                                       # Unit, offscreen Qt 6 QML & Omarchy compatibility tests
+├── AGENTS.md                                    # Engineering guide, SOLID rules & upgrade playbook
+└── manifest.json                                # Omarchy plugin manifest (schemaVersion: 1)
+```
+
+Run the full local test suite (pure JS unit tests, offscreen Qt 6 QML checks, Omarchy update API parity & security baseline audit, `omarchy plugin validate`, and `qmllint`):
+
+```bash
+./tests/run.sh
+```
+
 ## Removal
 
 Return to the built-in Omarchy bar and remove the plugin:
