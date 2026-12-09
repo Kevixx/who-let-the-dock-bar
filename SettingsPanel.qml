@@ -41,6 +41,7 @@ Item {
   readonly property string shellConfigPath: home + "/.config/omarchy/shell.json"
   readonly property string bindingsPath: home + "/.config/hypr/bindings.lua"
   readonly property string barPosition: root.shell && root.shell.bar ? String(root.shell.bar.position || "bottom") : "bottom"
+  readonly property bool barVertical: barPosition === "left" || barPosition === "right"
   property string shellDockVisibility: "first-app"
   property string shellBarBackground: "none"
   property bool settingsWidgetInBar: false
@@ -422,6 +423,7 @@ Item {
     required property real maximum
     property real step: 1
     property bool integer: true
+    property bool compact: false
     property string resetText: ""
     readonly property bool unlocked: root.activeSlider === sliderRow
     signal valueEdited(real nextValue)
@@ -448,7 +450,7 @@ Item {
             Layout.fillWidth: true
           }
           PlainText {
-            visible: sliderRow.unlocked
+            visible: sliderRow.unlocked && !sliderRow.compact
             text: strings.t("sliderUnlockedHint")
             color: Util.alpha(Commons.Color.accent, 0.78)
             font.pixelSize: Style.font.caption
@@ -945,14 +947,62 @@ Item {
               onValueEdited: function(v) { root.patchConfig({ height: Math.round(v) }) }
             }
 
-            SliderRow {
-              label: strings.t("offset")
-              valueText: Commons.I18n.formatNumber(root.cfg.offset) + " px"
-              value: root.cfg.offset
-              minimum: 0
-              maximum: 32
-              step: 1
-              onValueEdited: function(v) { root.patchConfig({ offset: Math.round(v) }) }
+            ColumnLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+
+              PlainText { text: strings.t("offset") }
+
+              GridLayout {
+                Layout.fillWidth: true
+                columns: 2
+                columnSpacing: Style.space(12)
+                rowSpacing: Style.space(6)
+
+                SliderRow {
+                  compact: true
+                  label: strings.t("offset.top")
+                  valueText: Commons.I18n.formatNumber(root.cfg.offsetTop) + " px"
+                  value: root.cfg.offsetTop
+                  minimum: 0
+                  maximum: 48
+                  step: 1
+                  onValueEdited: function(v) { root.patchConfig({ offsetTop: Math.round(v) }) }
+                }
+
+                SliderRow {
+                  compact: true
+                  label: strings.t("offset.bottom")
+                  valueText: Commons.I18n.formatNumber(root.cfg.offsetBottom) + " px"
+                  value: root.cfg.offsetBottom
+                  minimum: 0
+                  maximum: 48
+                  step: 1
+                  onValueEdited: function(v) { root.patchConfig({ offsetBottom: Math.round(v) }) }
+                }
+
+                SliderRow {
+                  compact: true
+                  label: strings.t("offset.left")
+                  valueText: Commons.I18n.formatNumber(root.cfg.offsetLeft) + " px"
+                  value: root.cfg.offsetLeft
+                  minimum: 0
+                  maximum: 48
+                  step: 1
+                  onValueEdited: function(v) { root.patchConfig({ offsetLeft: Math.round(v) }) }
+                }
+
+                SliderRow {
+                  compact: true
+                  label: strings.t("offset.right")
+                  valueText: Commons.I18n.formatNumber(root.cfg.offsetRight) + " px"
+                  value: root.cfg.offsetRight
+                  minimum: 0
+                  maximum: 48
+                  step: 1
+                  onValueEdited: function(v) { root.patchConfig({ offsetRight: Math.round(v) }) }
+                }
+              }
             }
 
             ColumnLayout {
@@ -989,6 +1039,25 @@ Item {
               Layout.fillWidth: true
               spacing: Style.space(6)
 
+              PlainText { text: strings.t("barAlignment") }
+
+              ButtonGroup {
+                value: root.cfg.barAlignment
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                options: [
+                  { value: "start", label: root.barVertical ? strings.t("barAlignment.top") : strings.t("barAlignment.left") },
+                  { value: "center", label: strings.t("barAlignment.center") },
+                  { value: "end", label: root.barVertical ? strings.t("barAlignment.bottom") : strings.t("barAlignment.right") }
+                ]
+                onChanged: function(val) { root.patchConfig({ barAlignment: val }) }
+              }
+            }
+
+            ColumnLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+
               PlainText { text: strings.t("cornerMode") }
 
               ButtonGroup {
@@ -1013,6 +1082,65 @@ Item {
               maximum: 28
               step: 1
               onValueEdited: function(v) { root.patchConfig({ cornerRadius: Math.round(v) }) }
+            }
+
+            ColumnLayout {
+              visible: root.cfg.cornerMode !== "sharp"
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+
+              PlainText { text: strings.t("roundedCorners") }
+
+              GridLayout {
+                Layout.fillWidth: true
+                columns: 2
+                columnSpacing: Style.space(6)
+                rowSpacing: Style.space(6)
+
+                Button {
+                  Layout.fillWidth: true
+                  text: "╭ " + strings.t("corner.topLeft")
+                  bordered: true
+                  selected: root.cfg.cornerTopLeft
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  fontSize: Style.font.caption
+                  onClicked: root.patchConfig({ cornerTopLeft: !root.cfg.cornerTopLeft })
+                }
+
+                Button {
+                  Layout.fillWidth: true
+                  text: strings.t("corner.topRight") + " ╮"
+                  bordered: true
+                  selected: root.cfg.cornerTopRight
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  fontSize: Style.font.caption
+                  onClicked: root.patchConfig({ cornerTopRight: !root.cfg.cornerTopRight })
+                }
+
+                Button {
+                  Layout.fillWidth: true
+                  text: "╰ " + strings.t("corner.bottomLeft")
+                  bordered: true
+                  selected: root.cfg.cornerBottomLeft
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  fontSize: Style.font.caption
+                  onClicked: root.patchConfig({ cornerBottomLeft: !root.cfg.cornerBottomLeft })
+                }
+
+                Button {
+                  Layout.fillWidth: true
+                  text: strings.t("corner.bottomRight") + " ╯"
+                  bordered: true
+                  selected: root.cfg.cornerBottomRight
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  fontSize: Style.font.caption
+                  onClicked: root.patchConfig({ cornerBottomRight: !root.cfg.cornerBottomRight })
+                }
+              }
             }
 
             SliderRow {

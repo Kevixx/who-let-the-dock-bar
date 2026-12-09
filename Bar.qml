@@ -871,7 +871,19 @@ Item {
 
   readonly property int configuredBarHeight: Math.round(Number(dockBarConfig.height || 34) * Style.fontScale)
   readonly property int barSize: Math.max(Style.space(24), configuredBarHeight)
-  readonly property int floatEdgeMargin: Style.space(Number(dockBarConfig.offset !== undefined ? dockBarConfig.offset : 4))
+  readonly property int edgeOffsetFallback: Number(dockBarConfig.offset !== undefined ? dockBarConfig.offset : 4)
+  readonly property int edgeOffsetTop: Style.space(Number(dockBarConfig.offsetTop !== undefined ? dockBarConfig.offsetTop : edgeOffsetFallback))
+  readonly property int edgeOffsetRight: Style.space(Number(dockBarConfig.offsetRight !== undefined ? dockBarConfig.offsetRight : edgeOffsetFallback))
+  readonly property int edgeOffsetBottom: Style.space(Number(dockBarConfig.offsetBottom !== undefined ? dockBarConfig.offsetBottom : edgeOffsetFallback))
+  readonly property int edgeOffsetLeft: Style.space(Number(dockBarConfig.offsetLeft !== undefined ? dockBarConfig.offsetLeft : edgeOffsetFallback))
+  readonly property int floatEdgeMargin: position === "top" ? edgeOffsetTop
+    : (position === "bottom" ? edgeOffsetBottom
+      : (position === "left" ? edgeOffsetLeft : edgeOffsetRight))
+  readonly property int reserveInnerMargin: position === "top" ? edgeOffsetBottom
+    : (position === "bottom" ? edgeOffsetTop
+      : (position === "left" ? edgeOffsetRight : edgeOffsetLeft))
+  readonly property int alongStartMargin: vertical ? edgeOffsetTop : edgeOffsetLeft
+  readonly property int alongEndMargin: vertical ? edgeOffsetBottom : edgeOffsetRight
   readonly property int pillEndPadding: Style.space(Number(dockBarConfig.endPadding !== undefined ? dockBarConfig.endPadding : 8))
   readonly property int pillSectionGap: Style.space(Number(dockBarConfig.sectionGap !== undefined ? dockBarConfig.sectionGap : 10))
   readonly property bool reserveSpace: dockBarConfig.reserveSpace === true
@@ -889,6 +901,11 @@ Item {
   readonly property bool dockShowRunning: dockBarConfig.dockShowRunning !== false
   readonly property bool dockShowAppsButton: dockBarConfig.dockShowAppsButton !== false
   readonly property bool centeredFixedMode: String(dockBarConfig.lengthMode || "auto") !== "auto"
+  readonly property string barAlignment: String(dockBarConfig.barAlignment || "center")
+  readonly property bool cornerTopLeft: dockBarConfig.cornerTopLeft !== false
+  readonly property bool cornerTopRight: dockBarConfig.cornerTopRight !== false
+  readonly property bool cornerBottomLeft: dockBarConfig.cornerBottomLeft !== false
+  readonly property bool cornerBottomRight: dockBarConfig.cornerBottomRight !== false
 
   // Extra length along the bar currently hidden inside hover-reveal widgets
   // (system tray drawer, inactive indicators) so the pill length, dock size,
@@ -2242,7 +2259,7 @@ Item {
       ? (root.barHidden || !barWindow.hoverRevealed)
       : root.barHidden
     exclusionMode: root.reserveSpace && !root.hoverRevealMode && !root.timedToggleMode && !barSurfaceHidden ? ExclusionMode.Normal : ExclusionMode.Ignore
-    exclusiveZone: root.reserveSpace && !root.hoverRevealMode && !root.timedToggleMode && !barSurfaceHidden ? surfaceSpan : 0
+    exclusiveZone: root.reserveSpace && !root.hoverRevealMode && !root.timedToggleMode && !barSurfaceHidden ? (surfaceSpan + root.reserveInnerMargin) : 0
 
     readonly property var activeDockStrip: barContentLoader.item ? barContentLoader.item.dockStrip : null
     readonly property bool dockDragging: !!(activeDockStrip && activeDockStrip.busy)
@@ -2605,9 +2622,13 @@ Item {
       height: root.vertical ? triggerLength : triggerThickness
       x: root.vertical
         ? (root.position === "right" ? parent.width - width : 0)
-        : Math.round((parent.width - width) / 2)
+        : (root.barAlignment === "start" ? Math.max(0, Math.min(parent.width - width, root.edgeOffsetLeft))
+          : (root.barAlignment === "end" ? Math.max(0, parent.width - width - root.edgeOffsetRight)
+            : Math.round(root.edgeOffsetLeft + (parent.width - root.edgeOffsetLeft - root.edgeOffsetRight - width) / 2)))
       y: root.vertical
-        ? Math.round((parent.height - height) / 2)
+        ? (root.barAlignment === "start" ? Math.max(0, Math.min(parent.height - height, root.edgeOffsetTop))
+          : (root.barAlignment === "end" ? Math.max(0, parent.height - height - root.edgeOffsetBottom)
+            : Math.round(root.edgeOffsetTop + (parent.height - root.edgeOffsetTop - root.edgeOffsetBottom - height) / 2)))
         : (root.position === "bottom" ? parent.height - height : 0)
 
       HoverHandler {
@@ -2621,7 +2642,7 @@ Item {
       }
     }
 
-    readonly property real maxPillLength: Math.max(barWindow.thickness, (root.vertical ? barWindow.height : barWindow.width) - root.floatEdgeMargin * 2)
+    readonly property real maxPillLength: Math.max(barWindow.thickness, (root.vertical ? barWindow.height : barWindow.width) - root.alongStartMargin - root.alongEndMargin)
     readonly property real rawPillLength: barContentLoader.item ? Number(barContentLoader.item.contentExtent || 0) : 0
     readonly property real targetPillLength: ConfigStore.resolvePillLength(root.dockBarConfig, rawPillLength, maxPillLength, barWindow.thickness)
 
@@ -2643,15 +2664,23 @@ Item {
 
       opacity: (barWindow.settle === "" && !barWindow.resizeDue) ? visibleAlpha : 0
       readonly property real pillRadius: ConfigStore.resolveRadius(root.dockBarConfig, Math.min(width, height), Style.space(Number(root.dockBarConfig.cornerRadius || 12)))
+      readonly property real topLeftRadius: root.cornerTopLeft ? pillRadius : 0
+      readonly property real topRightRadius: root.cornerTopRight ? pillRadius : 0
+      readonly property real bottomLeftRadius: root.cornerBottomLeft ? pillRadius : 0
+      readonly property real bottomRightRadius: root.cornerBottomRight ? pillRadius : 0
 
       width: root.vertical ? barWindow.thickness : barWindow.targetPillLength
       height: root.vertical ? barWindow.targetPillLength : barWindow.thickness
       x: Math.round((root.vertical
-        ? (root.position === "right" ? parent.width - width - root.floatEdgeMargin : root.floatEdgeMargin)
-        : (parent.width - width) / 2) + slideX)
+        ? (root.position === "right" ? parent.width - width - root.edgeOffsetRight : root.edgeOffsetLeft)
+        : (root.barAlignment === "start" ? root.edgeOffsetLeft
+          : (root.barAlignment === "end" ? parent.width - width - root.edgeOffsetRight
+            : root.edgeOffsetLeft + (parent.width - root.edgeOffsetLeft - root.edgeOffsetRight - width) / 2))) + slideX)
       y: Math.round((root.vertical
-        ? (parent.height - height) / 2
-        : (root.position === "bottom" ? parent.height - height - root.floatEdgeMargin : root.floatEdgeMargin)) + slideY)
+        ? (root.barAlignment === "start" ? root.edgeOffsetTop
+          : (root.barAlignment === "end" ? parent.height - height - root.edgeOffsetBottom
+            : root.edgeOffsetTop + (parent.height - root.edgeOffsetTop - root.edgeOffsetBottom - height) / 2))
+        : (root.position === "bottom" ? parent.height - height - root.edgeOffsetBottom : root.edgeOffsetTop)) + slideY)
 
       onXChanged: root.noteWidgetsMoved()
       onYChanged: root.noteWidgetsMoved()
@@ -2669,7 +2698,10 @@ Item {
 
       Rectangle {
         anchors.fill: parent
-        radius: barStrip.pillRadius
+        topLeftRadius: barStrip.topLeftRadius
+        topRightRadius: barStrip.topRightRadius
+        bottomLeftRadius: barStrip.bottomLeftRadius
+        bottomRightRadius: barStrip.bottomRightRadius
         color: root.pillBackgroundColor
       }
 
@@ -2678,7 +2710,10 @@ Item {
       // so the bar settles as the panel lands and clears as it retracts.
       Rectangle {
         anchors.fill: parent
-        radius: barStrip.pillRadius
+        topLeftRadius: barStrip.topLeftRadius
+        topRightRadius: barStrip.topRightRadius
+        bottomLeftRadius: barStrip.bottomLeftRadius
+        bottomRightRadius: barStrip.bottomRightRadius
         color: root.background
         visible: opacity > 0 && root.pillBackgroundAlpha < root.background.a
         opacity: root.consoleBlend

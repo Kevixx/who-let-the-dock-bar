@@ -6,6 +6,7 @@ var PLUGIN_ID = "io.github.kevixx.who-let-the-dock-bar"
 var CONFIG_FILENAME = "who-let-the-dock-bar.json"
 
 var LENGTH_MODES = ["auto", "fixed", "full"]
+var BAR_ALIGNMENTS = ["start", "center", "end"]
 var CORNER_MODES = ["pill", "custom", "sharp"]
 var DOCK_SECTIONS = ["left", "centerBegin", "centerEnd", "right"]
 var VISIBILITY_MODES = ["manual", "hover", "timed"]
@@ -19,9 +20,18 @@ function defaults() {
     height: 34,
     lengthMode: "auto",
     lengthPercent: 85,
+    barAlignment: "center",
     offset: 4,
+    offsetTop: 4,
+    offsetRight: 4,
+    offsetBottom: 4,
+    offsetLeft: 4,
     cornerMode: "pill",
     cornerRadius: 12,
+    cornerTopLeft: true,
+    cornerTopRight: true,
+    cornerBottomLeft: true,
+    cornerBottomRight: true,
     backgroundOpacity: -1,
     sectionGap: 10,
     endPadding: 8,
@@ -66,6 +76,7 @@ function normalizeOpacity(value) {
 function normalize(raw) {
   var base = defaults()
   if (!raw || typeof raw !== "object") return base
+  var legacyOffset = clampInt(raw.offset, 0, 48, base.offset)
   return {
     version: 1,
     visibilityMode: pickEnum(raw.visibilityMode, VISIBILITY_MODES, base.visibilityMode),
@@ -73,9 +84,18 @@ function normalize(raw) {
     height: clampInt(raw.height, 24, 56, base.height),
     lengthMode: pickEnum(raw.lengthMode, LENGTH_MODES, base.lengthMode),
     lengthPercent: clampInt(raw.lengthPercent, 35, 100, base.lengthPercent),
-    offset: clampInt(raw.offset, 0, 32, base.offset),
+    barAlignment: pickEnum(raw.barAlignment, BAR_ALIGNMENTS, base.barAlignment),
+    offset: legacyOffset,
+    offsetTop: raw.offsetTop !== undefined ? clampInt(raw.offsetTop, 0, 48, legacyOffset) : legacyOffset,
+    offsetRight: raw.offsetRight !== undefined ? clampInt(raw.offsetRight, 0, 48, legacyOffset) : legacyOffset,
+    offsetBottom: raw.offsetBottom !== undefined ? clampInt(raw.offsetBottom, 0, 48, legacyOffset) : legacyOffset,
+    offsetLeft: raw.offsetLeft !== undefined ? clampInt(raw.offsetLeft, 0, 48, legacyOffset) : legacyOffset,
     cornerMode: pickEnum(raw.cornerMode, CORNER_MODES, base.cornerMode),
     cornerRadius: clampInt(raw.cornerRadius, 0, 28, base.cornerRadius),
+    cornerTopLeft: raw.cornerTopLeft !== undefined ? !!raw.cornerTopLeft : base.cornerTopLeft,
+    cornerTopRight: raw.cornerTopRight !== undefined ? !!raw.cornerTopRight : base.cornerTopRight,
+    cornerBottomLeft: raw.cornerBottomLeft !== undefined ? !!raw.cornerBottomLeft : base.cornerBottomLeft,
+    cornerBottomRight: raw.cornerBottomRight !== undefined ? !!raw.cornerBottomRight : base.cornerBottomRight,
     backgroundOpacity: normalizeOpacity(raw.backgroundOpacity),
     sectionGap: clampInt(raw.sectionGap, 0, 32, base.sectionGap),
     endPadding: clampInt(raw.endPadding, 4, 24, base.endPadding),

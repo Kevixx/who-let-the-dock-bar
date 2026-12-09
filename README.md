@@ -10,9 +10,9 @@ A floating pill status bar for **Omarchy 4.5 / 4.6+** with a merged app dock, sm
 - **Floating Pill Styling:** Centered floating bar that adapts smoothly to your active Omarchy theme and bar background (`none` transparent, `glassy`, or `opaque`).
 - **Live Visual Customization Panel:** Adjust settings with immediate live preview (no restart needed):
   - **Height** (`24–56 px`)
-  - **Length Mode** (`Auto Fit`, `Custom %`, or `Full Width`)
-  - **Edge Offset** (`0–32 px` floating gap from screen edge)
-  - **Corner Radius** (`Pill`, `Custom px`, or `Sharp`)
+  - **Length Mode** (`Auto Fit`, `Custom %`, or `Full Width`) and **Bar Alignment** (`Left`, `Center`, or `Right` horizontally; `Top`, `Center`, or `Bottom` vertically)
+  - **Edge Offset** (independent `0–48 px` **Top**, **Bottom**, **Left**, and **Right** margins)
+  - **Corner Radius** (`Pill`, `Custom px`, or `Sharp`) with independent **Top Left**, **Top Right**, **Bottom Left**, and **Bottom Right** toggles
   - **Background Opacity** (`Auto` following your Omarchy Clear/Glassy/Opaque style, or custom `0–100%` without dimming bar icons/text)
   - **Section Gap & End Padding**
   - **Overlay vs. Exclusive Zone** (let windows extend behind the pill or reserve bar space)
@@ -102,9 +102,18 @@ All customization options are stored in `~/.config/omarchy/who-let-the-dock-bar.
   "height": 34,
   "lengthMode": "auto",
   "lengthPercent": 85,
+  "barAlignment": "center",
   "offset": 4,
+  "offsetTop": 4,
+  "offsetRight": 4,
+  "offsetBottom": 4,
+  "offsetLeft": 4,
   "cornerMode": "pill",
   "cornerRadius": 12,
+  "cornerTopLeft": true,
+  "cornerTopRight": true,
+  "cornerBottomLeft": true,
+  "cornerBottomRight": true,
   "backgroundOpacity": -1,
   "sectionGap": 10,
   "endPadding": 8,
