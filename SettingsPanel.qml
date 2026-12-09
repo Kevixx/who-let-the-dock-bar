@@ -595,6 +595,46 @@ Item {
     }
   }
 
+  component CornerToggleButton: Button {
+    id: cornerBtn
+    required property string corner
+    readonly property bool isRight: corner === "topRight" || corner === "bottomRight"
+    readonly property bool isBottom: corner === "bottomLeft" || corner === "bottomRight"
+    readonly property real markSize: Style.space(9)
+
+    Layout.fillWidth: true
+    Layout.preferredWidth: 1
+    bordered: true
+    foreground: Commons.Color.popups.text
+    accent: Commons.Color.accent
+    fontSize: Style.font.caption
+    horizontalPadding: Style.space(22)
+
+    Item {
+      width: cornerBtn.markSize
+      height: cornerBtn.markSize
+      clip: true
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.left: cornerBtn.isRight ? undefined : parent.left
+      anchors.leftMargin: cornerBtn.isRight ? 0 : Style.space(10)
+      anchors.right: cornerBtn.isRight ? parent.right : undefined
+      anchors.rightMargin: cornerBtn.isRight ? Style.space(10) : 0
+
+      Rectangle {
+        width: cornerBtn.markSize * 2
+        height: cornerBtn.markSize * 2
+        x: cornerBtn.isRight ? -cornerBtn.markSize : 0
+        y: cornerBtn.isBottom ? -cornerBtn.markSize : 0
+        radius: Math.max(3, Math.round(cornerBtn.markSize * 0.55))
+        color: "transparent"
+        border.width: Math.max(1.5, Style.space(1.5))
+        border.color: cornerBtn.selected
+          ? Style.selectedStateColor(cornerBtn.foreground, cornerBtn.accent)
+          : Util.alpha(cornerBtn.foreground, 0.72)
+      }
+    }
+  }
+
   OverlayWindow {
     id: overlay
     shown: root.opened
@@ -825,6 +865,28 @@ Item {
               label: strings.t("slideAnimation")
               checked: root.cfg.slideAnimation
               onToggled: root.patchConfig({ slideAnimation: !root.cfg.slideAnimation })
+            }
+
+            ColumnLayout {
+              visible: root.cfg.slideAnimation
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+
+              PlainText { text: strings.t("slideDirection") }
+
+              ButtonGroup {
+                value: root.cfg.slideDirection
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                options: [
+                  { value: "auto", label: strings.t("slideDirection.auto") },
+                  { value: "up", label: "↑", tooltip: strings.t("slideDirection.up") },
+                  { value: "down", label: "↓", tooltip: strings.t("slideDirection.down") },
+                  { value: "left", label: "←", tooltip: strings.t("slideDirection.left") },
+                  { value: "right", label: "→", tooltip: strings.t("slideDirection.right") }
+                ]
+                onChanged: function(val) { root.patchConfig({ slideDirection: val }) }
+              }
             }
 
             SliderRow {
@@ -1091,47 +1153,31 @@ Item {
                 columnSpacing: Style.space(6)
                 rowSpacing: Style.space(6)
 
-                Button {
-                  Layout.fillWidth: true
-                  text: "╭ " + strings.t("corner.topLeft")
-                  bordered: true
+                CornerToggleButton {
+                  corner: "topLeft"
+                  text: strings.t("corner.topLeft")
                   selected: root.cfg.cornerTopLeft
-                  foreground: Commons.Color.popups.text
-                  accent: Commons.Color.accent
-                  fontSize: Style.font.caption
                   onClicked: root.patchConfig({ cornerTopLeft: !root.cfg.cornerTopLeft })
                 }
 
-                Button {
-                  Layout.fillWidth: true
-                  text: strings.t("corner.topRight") + " ╮"
-                  bordered: true
+                CornerToggleButton {
+                  corner: "topRight"
+                  text: strings.t("corner.topRight")
                   selected: root.cfg.cornerTopRight
-                  foreground: Commons.Color.popups.text
-                  accent: Commons.Color.accent
-                  fontSize: Style.font.caption
                   onClicked: root.patchConfig({ cornerTopRight: !root.cfg.cornerTopRight })
                 }
 
-                Button {
-                  Layout.fillWidth: true
-                  text: "╰ " + strings.t("corner.bottomLeft")
-                  bordered: true
+                CornerToggleButton {
+                  corner: "bottomLeft"
+                  text: strings.t("corner.bottomLeft")
                   selected: root.cfg.cornerBottomLeft
-                  foreground: Commons.Color.popups.text
-                  accent: Commons.Color.accent
-                  fontSize: Style.font.caption
                   onClicked: root.patchConfig({ cornerBottomLeft: !root.cfg.cornerBottomLeft })
                 }
 
-                Button {
-                  Layout.fillWidth: true
-                  text: strings.t("corner.bottomRight") + " ╯"
-                  bordered: true
+                CornerToggleButton {
+                  corner: "bottomRight"
+                  text: strings.t("corner.bottomRight")
                   selected: root.cfg.cornerBottomRight
-                  foreground: Commons.Color.popups.text
-                  accent: Commons.Color.accent
-                  fontSize: Style.font.caption
                   onClicked: root.patchConfig({ cornerBottomRight: !root.cfg.cornerBottomRight })
                 }
               }

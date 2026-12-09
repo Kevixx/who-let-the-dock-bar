@@ -23,6 +23,7 @@ test("defaults return valid schema v1 configuration", () => {
   assert.equal(cfg.offsetBottom, 4);
   assert.equal(cfg.offsetLeft, 4);
   assert.equal(cfg.dockEnabled, false);
+  assert.equal(cfg.slideDirection, "auto");
   assert.equal(ConfigStore.normalize({}).dockEnabled, false);
 });
 
@@ -45,6 +46,7 @@ test("normalize clamps out-of-range numeric fields and invalid enums", () => {
     backgroundOpacity: 150,
     sectionGap: -10,
     endPadding: 99,
+    slideDirection: "diagonal",
     dockIconScale: 5.0
   });
 
@@ -67,6 +69,7 @@ test("normalize clamps out-of-range numeric fields and invalid enums", () => {
   assert.equal(cfg.backgroundOpacity, 100);
   assert.equal(cfg.sectionGap, 0);
   assert.equal(cfg.endPadding, 24);
+  assert.equal(cfg.slideDirection, "auto");
   assert.equal(cfg.dockIconScale, 0.82);
 });
 
@@ -127,4 +130,32 @@ test("resolveRadius and resolvePillLength compute exact bounds", () => {
   assert.equal(ConfigStore.resolvePillLength({ lengthMode: "auto" }, 2400, 1800, 34), 1800);
   assert.equal(ConfigStore.resolvePillLength({ lengthMode: "fixed", lengthPercent: 50 }, 500, 1800, 34), 900);
   assert.equal(ConfigStore.resolvePillLength({ lengthMode: "fixed", lengthPercent: 50 }, 1100, 1800, 34), 1100);
+});
+
+test("resolveSlideDirection and resolveSlideOffset support auto and custom up/down/left/right", () => {
+  assert.equal(ConfigStore.resolveSlideDirection({ slideDirection: "auto" }, "top"), "up");
+  assert.equal(ConfigStore.resolveSlideDirection({ slideDirection: "auto" }, "bottom"), "down");
+  assert.equal(ConfigStore.resolveSlideDirection({ slideDirection: "auto" }, "left"), "left");
+  assert.equal(ConfigStore.resolveSlideDirection({ slideDirection: "auto" }, "right"), "right");
+
+  for (const dir of ["up", "down", "left", "right"]) {
+    assert.equal(ConfigStore.resolveSlideDirection({ slideDirection: dir }, "top"), dir);
+    assert.equal(ConfigStore.resolveSlideDirection({ slideDirection: dir }, "right"), dir);
+  }
+
+  // At progress 0, offset is always {0, 0}.
+  assert.deepEqual(ConfigStore.resolveSlideOffset("left", 0, 660, 4, 600, 34, 1920, 38, 6), { x: 0, y: 0 });
+
+  // Horizontal top bar (1920x38, pill 600x34 at x=660, y=4): each direction exits cleanly past surface bounds.
+  const up = ConfigStore.resolveSlideOffset("up", 1, 660, 4, 600, 34, 1920, 38, 6);
+  assert.equal(4 + up.y + 34, -6);
+
+  const down = ConfigStore.resolveSlideOffset("down", 1, 660, 4, 600, 34, 1920, 38, 6);
+  assert.equal(4 + down.y, 44);
+
+  const left = ConfigStore.resolveSlideOffset("left", 1, 660, 4, 600, 34, 1920, 38, 6);
+  assert.equal(660 + left.x + 600, -6);
+
+  const right = ConfigStore.resolveSlideOffset("right", 1, 660, 4, 600, 34, 1920, 38, 6);
+  assert.equal(660 + right.x, 1926);
 });

@@ -889,6 +889,7 @@ Item {
   readonly property int pillSectionGap: Style.space(Number(dockBarConfig.sectionGap !== undefined ? dockBarConfig.sectionGap : 10))
   readonly property bool reserveSpace: dockBarConfig.reserveSpace === true
   readonly property bool slideAnimationEnabled: dockBarConfig.slideAnimation !== false
+  readonly property string slideDirection: ConfigStore.resolveSlideDirection(dockBarConfig, position)
   readonly property int slideAnimationDuration: Number(dockBarConfig.slideDuration || 200)
   readonly property bool fadeOnHide: dockBarConfig.fadeOnHide !== false
   readonly property string visibilityMode: String(dockBarConfig.visibilityMode || "manual")
@@ -2654,13 +2655,6 @@ Item {
         id: barStripHover
         onHoveredChanged: barWindow.syncAutoHideTimers()
       }
-      readonly property real slideDistance: barWindow.surfaceSpan + Style.space(6)
-      readonly property real slideX: root.position === "left"
-        ? -barWindow.hideProgress * slideDistance
-        : (root.position === "right" ? barWindow.hideProgress * slideDistance : 0)
-      readonly property real slideY: root.position === "top"
-        ? -barWindow.hideProgress * slideDistance
-        : (root.position === "bottom" ? barWindow.hideProgress * slideDistance : 0)
       readonly property real visibleAlpha: root.fadeOnHide ? Math.max(0, 1 - barWindow.hideProgress) : 1
 
       opacity: (barWindow.settle === "" && !barWindow.resizeDue) ? visibleAlpha : 0
@@ -2672,16 +2666,22 @@ Item {
 
       width: root.vertical ? barWindow.thickness : barWindow.targetPillLength
       height: root.vertical ? barWindow.targetPillLength : barWindow.thickness
-      x: Math.round((root.vertical
+      readonly property real restX: root.vertical
         ? (root.position === "right" ? parent.width - width - root.edgeOffsetRight : root.edgeOffsetLeft)
         : (root.barAlignment === "start" ? root.edgeOffsetLeft
           : (root.barAlignment === "end" ? parent.width - width - root.edgeOffsetRight
-            : root.edgeOffsetLeft + (parent.width - root.edgeOffsetLeft - root.edgeOffsetRight - width) / 2))) + slideX)
-      y: Math.round((root.vertical
+            : root.edgeOffsetLeft + (parent.width - root.edgeOffsetLeft - root.edgeOffsetRight - width) / 2))
+      readonly property real restY: root.vertical
         ? (root.barAlignment === "start" ? root.edgeOffsetTop
           : (root.barAlignment === "end" ? parent.height - height - root.edgeOffsetBottom
             : root.edgeOffsetTop + (parent.height - root.edgeOffsetTop - root.edgeOffsetBottom - height) / 2))
-        : (root.position === "bottom" ? parent.height - height - root.edgeOffsetBottom : root.edgeOffsetTop)) + slideY)
+        : (root.position === "bottom" ? parent.height - height - root.edgeOffsetBottom : root.edgeOffsetTop)
+      readonly property var slideOffset: ConfigStore.resolveSlideOffset(
+        root.slideDirection, barWindow.hideProgress,
+        restX, restY, width, height, parent.width, parent.height, Style.space(6)
+      )
+      x: Math.round(restX + slideOffset.x)
+      y: Math.round(restY + slideOffset.y)
 
       onXChanged: root.noteWidgetsMoved()
       onYChanged: root.noteWidgetsMoved()
