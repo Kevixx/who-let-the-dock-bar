@@ -20,6 +20,8 @@ test("defaults return valid schema v1 configuration", () => {
   assert.equal(cfg.offsetRight, 4);
   assert.equal(cfg.offsetBottom, 4);
   assert.equal(cfg.offsetLeft, 4);
+  assert.equal(cfg.dockEnabled, false);
+  assert.equal(ConfigStore.normalize({}).dockEnabled, false);
 });
 
 test("normalize clamps out-of-range numeric fields and invalid enums", () => {

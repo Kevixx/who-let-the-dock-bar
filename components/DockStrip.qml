@@ -21,7 +21,7 @@ Item {
   property real iconScale: 0.62
   property bool showRunning: true
   property bool showAppsButton: true
-  property bool dockEnabled: true
+  property bool dockEnabled: false
   property real maxAlongExtent: 0
 
   readonly property string home: Quickshell.env("HOME")

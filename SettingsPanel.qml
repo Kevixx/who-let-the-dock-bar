@@ -268,8 +268,9 @@ Item {
     })
     root.cfg = next
     configFile.setText(ConfigStore.serialize(next))
-    if (!wasEnabled && next.dockEnabled) {
-      Util.execArgv(["omarchy-dock", "visibility", "off"])
+    if (wasEnabled !== next.dockEnabled) {
+      const restoreVis = next.standaloneDockVisibility || "first-app"
+      Util.execArgv(["omarchy-dock", "visibility", next.dockEnabled ? "off" : restoreVis])
     }
   }
 

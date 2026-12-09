@@ -40,11 +40,7 @@ omarchy plugin add https://github.com/kevixx/who-let-the-dock-bar --enable
 
 On first load, the draggable **Who Let The Dock Bar** settings icon (`󰘮`) is placed in the right section of your bar so you can drag it anywhere between navbar icons, move it into the tray drawer, drag it off the bar, or toggle it back on from the Settings panel.
 
-If you want to hide the standalone Omarchy dock now that it is merged into the bar:
-
-```bash
-omarchy dock visibility off
-```
+**Merge App Dock into Bar** is off by default so your standalone Omarchy dock stays untouched until you turn it on in the Settings panel (toggling it automatically hides the standalone dock when merged and restores it when unmerged).
 
 ### Local install (from a downloaded copy)
 
@@ -121,7 +117,7 @@ All customization options are stored in `~/.config/omarchy/who-let-the-dock-bar.
   "slideAnimation": true,
   "slideDuration": 200,
   "fadeOnHide": true,
-  "dockEnabled": true,
+  "dockEnabled": false,
   "dockSection": "left",
   "dockIconScale": 0.62,
   "dockShowRunning": true,

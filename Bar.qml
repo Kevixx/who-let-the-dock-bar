@@ -896,7 +896,7 @@ Item {
   readonly property int autoHideDelayMs: Math.max(500, Math.round(autoHideDelaySec * 1000))
   readonly property bool hoverRevealMode: visibilityMode === "hover"
   readonly property bool timedToggleMode: visibilityMode === "timed"
-  readonly property bool dockEnabled: dockBarConfig.dockEnabled !== false
+  readonly property bool dockEnabled: dockBarConfig.dockEnabled === true
   readonly property string dockSection: String(dockBarConfig.dockSection || "left")
   readonly property real dockIconScale: Number(dockBarConfig.dockIconScale || 0.62)
   readonly property bool dockShowRunning: dockBarConfig.dockShowRunning !== false
