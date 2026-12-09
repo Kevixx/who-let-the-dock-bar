@@ -44,6 +44,10 @@ test("applyToggleBinding inserts, updates, and removes managed block cleanly", (
   assert.equal((updated.content.match(/-- who-let-the-dock-bar:start/g) || []).length, 1);
   assert.match(updated.content, /SUPER \+ SHIFT \+ B/);
 
+  const same = ShortcutHelper.applyToggleBinding(updated.content, "SUPER + SHIFT + B");
+  assert.equal(same.ok, true);
+  assert.equal(same.content, updated.content);
+
   const removed = ShortcutHelper.removeManagedBinding(updated.content);
   assert.equal(removed.ok, true);
   assert.equal(removed.content, initial);

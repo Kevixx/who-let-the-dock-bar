@@ -142,8 +142,11 @@ Item {
       if (!root.shortcutDraft) root.shortcutDraft = detected || ShortcutHelper.DEFAULT_SHORTCUT
       if (root.pendingApplyCombo.length > 0) {
         const combo = root.pendingApplyCombo
+        root.savingCombo = combo
         root.pendingApplyCombo = ""
-        root.commitShortcutWrite(content, combo)
+        // Defer setText out of FileView.onLoaded so Quickshell finishes clearing
+        // the read operation first; otherwise it drops the write's saved signal.
+        Qt.callLater(function() { root.commitShortcutWrite(content, combo) })
       }
     }
     onLoadFailed: function(error) {
@@ -155,8 +158,9 @@ Item {
         if (!root.shortcutDraft) root.shortcutDraft = ShortcutHelper.DEFAULT_SHORTCUT
         if (root.pendingApplyCombo.length > 0) {
           const combo = root.pendingApplyCombo
+          root.savingCombo = combo
           root.pendingApplyCombo = ""
-          root.commitShortcutWrite("", combo)
+          Qt.callLater(function() { root.commitShortcutWrite("", combo) })
         }
       } else if (root.pendingApplyCombo.length > 0) {
         shortcutOpTimer.stop()
@@ -336,10 +340,21 @@ Item {
     const res = ShortcutHelper.applyToggleBinding(existingText, combo)
     if (!res || !res.ok) {
       shortcutOpTimer.stop()
+      root.savingCombo = ""
       root.shortcutStatusError = true
       root.shortcutStatus = (res && res.error === "ambiguous_markers")
         ? strings.t("shortcutAmbiguousMarkers")
         : strings.t("shortcutInvalid")
+      return
+    }
+    if (res.content === existingText) {
+      shortcutOpTimer.stop()
+      root.savingCombo = ""
+      root.detectedShortcut = combo
+      root.shortcutDraft = combo
+      root.shortcutStatusError = false
+      root.shortcutStatus = strings.t("shortcutApplied")
+      Util.execArgv(["hyprctl", "reload"])
       return
     }
     root.savingCombo = combo
