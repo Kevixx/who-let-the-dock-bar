@@ -809,6 +809,7 @@ Item {
   // Live customization store (~/.config/omarchy/who-let-the-dock-bar.json).
   property var dockBarConfig: ConfigStore.defaults()
   property bool dockBarConfigLoaded: false
+  property bool dockOwnershipMigrationNeeded: false
   property bool barWasActive: false
   property bool dockActivationSynced: false
   property bool widgetRegistryRepairRequested: false
@@ -864,19 +865,16 @@ Item {
         dock ? (dock.visibility || (dock.autohide === true ? "hidden" : "first-app")) : "first-app"
       )
       if (curVis === "off") {
-        // Standalone dock was already off: leave it alone. Unless this plugin
-        // previously hid an active dock (e.g. before a shell restart/reboot),
-        // record the user's explicit "off" preference so switching away preserves it.
-        if (root.dockBarConfig.standaloneDockManaged !== true && root.dockBarConfig.standaloneDockVisibility !== "off") {
-          var preservedCfg = ConfigStore.withPatch(root.dockBarConfig, {
-            standaloneDockVisibility: "off",
-            standaloneDockManaged: false
-          })
-          root.dockBarConfig = preservedCfg
-          dockBarConfigFile.setText(ConfigStore.serialize(preservedCfg))
+        // Standalone dock is already off: leave shell.json untouched and never
+        // overwrite an existing saved standaloneDockVisibility. Persist the
+        // migrated standaloneDockManaged flag once when upgrading a legacy file.
+        if (root.dockOwnershipMigrationNeeded) {
+          root.dockOwnershipMigrationNeeded = false
+          dockBarConfigFile.setText(ConfigStore.serialize(root.dockBarConfig))
         }
         return
       }
+      root.dockOwnershipMigrationNeeded = false
       var nextCfg = ConfigStore.withPatch(root.dockBarConfig, {
         standaloneDockVisibility: curVis,
         standaloneDockManaged: true
@@ -950,8 +948,11 @@ Item {
       const rawText = String(text() || "")
       try {
         const parsed = JSON.parse(rawText)
-        if (parsed && typeof parsed === "object" && parsed.showSettingsButton === false) {
-          root.legacyHideSettingsButton = true
+        if (parsed && typeof parsed === "object") {
+          if (parsed.showSettingsButton === false) {
+            root.legacyHideSettingsButton = true
+          }
+          root.dockOwnershipMigrationNeeded = (parsed.standaloneDockManaged === undefined)
         }
       } catch (e) {}
       root.dockBarConfig = ConfigStore.parseJson(rawText)

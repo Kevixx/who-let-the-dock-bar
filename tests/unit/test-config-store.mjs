@@ -172,3 +172,47 @@ test("resolveSlideDirection and resolveSlideOffset support auto and custom up/do
   assert.equal(ConfigStore.standaloneDockRestoreTarget({ standaloneDockVisibility: "always", standaloneDockManaged: true }), "always");
   assert.equal(ConfigStore.standaloneDockRestoreTarget({ standaloneDockVisibility: "first-app", standaloneDockManaged: true }), "first-app");
 });
+
+test("normalize migrates legacy pre-ownership merged dock configs without losing saved mode", () => {
+  // Listed version saved standaloneDockVisibility without standaloneDockManaged.
+  const upgradedMerged = ConfigStore.normalize({
+    dockEnabled: true,
+    standaloneDockVisibility: "always"
+  });
+  assert.equal(upgradedMerged.standaloneDockVisibility, "always");
+  assert.equal(upgradedMerged.standaloneDockManaged, true);
+  assert.equal(ConfigStore.standaloneDockRestoreTarget(upgradedMerged), "always");
+
+  // Even older config with legacy syncStandaloneDock: true.
+  const olderMerged = ConfigStore.normalize({
+    dockEnabled: true,
+    syncStandaloneDock: true
+  });
+  assert.equal(olderMerged.standaloneDockVisibility, "first-app");
+  assert.equal(olderMerged.standaloneDockManaged, true);
+  assert.equal(ConfigStore.standaloneDockRestoreTarget(olderMerged), "first-app");
+
+  // Unmerged legacy config does NOT claim ownership.
+  const upgradedUnmerged = ConfigStore.normalize({
+    dockEnabled: false,
+    standaloneDockVisibility: "always"
+  });
+  assert.equal(upgradedUnmerged.standaloneDockVisibility, "always");
+  assert.equal(upgradedUnmerged.standaloneDockManaged, false);
+  assert.equal(ConfigStore.standaloneDockRestoreTarget(upgradedUnmerged), "");
+
+  // Minimal hand-written config without saved mode does NOT claim ownership.
+  const minimalMerged = ConfigStore.normalize({ dockEnabled: true });
+  assert.equal(minimalMerged.standaloneDockManaged, false);
+  assert.equal(ConfigStore.standaloneDockRestoreTarget(minimalMerged), "");
+
+  // Explicit standaloneDockManaged: false is always respected (never overridden).
+  const explicitUnmanaged = ConfigStore.normalize({
+    dockEnabled: true,
+    standaloneDockVisibility: "always",
+    standaloneDockManaged: false
+  });
+  assert.equal(explicitUnmanaged.standaloneDockVisibility, "always");
+  assert.equal(explicitUnmanaged.standaloneDockManaged, false);
+  assert.equal(ConfigStore.standaloneDockRestoreTarget(explicitUnmanaged), "");
+});
