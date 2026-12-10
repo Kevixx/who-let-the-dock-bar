@@ -161,6 +161,14 @@ test("resolveSlideDirection and resolveSlideOffset support auto and custom up/do
 
   assert.equal(ConfigStore.normalizeStandaloneDockVisibility("always"), "always");
   assert.equal(ConfigStore.normalizeStandaloneDockVisibility("hidden"), "hidden");
-  assert.equal(ConfigStore.normalizeStandaloneDockVisibility("off"), "first-app");
+  assert.equal(ConfigStore.normalizeStandaloneDockVisibility("off"), "off");
   assert.equal(ConfigStore.normalizeStandaloneDockVisibility("invalid"), "first-app");
+
+  // Explicit user "off" or unmanaged dock must NOT be restored.
+  assert.equal(ConfigStore.standaloneDockRestoreTarget({ standaloneDockVisibility: "first-app", standaloneDockManaged: false }), "");
+  assert.equal(ConfigStore.standaloneDockRestoreTarget({ standaloneDockVisibility: "off", standaloneDockManaged: true }), "");
+  assert.equal(ConfigStore.standaloneDockRestoreTarget({ standaloneDockVisibility: "off", standaloneDockManaged: false }), "");
+  // Plugin-hidden active dock restores cleanly to the saved non-"off" mode.
+  assert.equal(ConfigStore.standaloneDockRestoreTarget({ standaloneDockVisibility: "always", standaloneDockManaged: true }), "always");
+  assert.equal(ConfigStore.standaloneDockRestoreTarget({ standaloneDockVisibility: "first-app", standaloneDockManaged: true }), "first-app");
 });

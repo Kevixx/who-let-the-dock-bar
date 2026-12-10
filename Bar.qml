@@ -512,19 +512,28 @@ Item {
   onWidgetHostsChanged: Qt.callLater(prunePluginBarApis)
 
   Component.onDestruction: {
-    if (root.barWasActive && root.dockEnabled) {
-      var restoreVis = ConfigStore.normalizeStandaloneDockVisibility(
-        root.dockBarConfig && root.dockBarConfig.standaloneDockVisibility
-      )
+    var restoreVis = root.barWasActive && root.dockEnabled
+      ? ConfigStore.standaloneDockRestoreTarget(root.dockBarConfig)
+      : ""
+    if (restoreVis) {
       // Wait briefly for omarchy-shell to finish writing shell.json, then
-      // restore Omarchy's standalone dock only if another bar replaced us
-      // (leaving dock visibility untouched on omarchy-restart-shell or logout).
+      // restore Omarchy's standalone dock only if another bar replaced us and
+      // the dock is still off (leaving dock visibility untouched on shell
+      // restart/logout, and clearing standaloneDockManaged once switched away).
       Util.execArgv([
         "sh", "-c",
         "sleep 0.4; cfg=\"$HOME/.config/omarchy/shell.json\"; " +
+        "pcfg=\"$HOME/.config/omarchy/" + ConfigStore.CONFIG_FILENAME + "\"; " +
         "[ -f \"$cfg\" ] || exit 0; " +
         "active=$(jq -r '.bar.id // \"omarchy.bar\"' \"$cfg\" 2>/dev/null); " +
-        "if [ \"$active\" != \"$1\" ]; then omarchy-dock visibility \"$2\"; fi",
+        "if [ \"$active\" != \"$1\" ]; then " +
+        "  cur=$(jq -r '.dock.visibility // \"\"' \"$cfg\" 2>/dev/null); " +
+        "  if [ \"$cur\" = \"off\" ]; then omarchy-dock visibility \"$2\"; fi; " +
+        "  if [ -f \"$pcfg\" ]; then " +
+        "    tmp=\"${pcfg}.tmp.$$\"; " +
+        "    if jq '.standaloneDockManaged = false' \"$pcfg\" > \"$tmp\" 2>/dev/null; then mv -f \"$tmp\" \"$pcfg\"; else rm -f \"$tmp\"; fi; " +
+        "  fi; " +
+        "fi",
         "sh", ConfigStore.PLUGIN_ID, restoreVis
       ])
     }
@@ -810,7 +819,7 @@ Item {
 
   FileView {
     id: shellConfigSnapshotFile
-    path: root.omarchyConfigDir + "/shell.json"
+    path: ""
     blockLoading: false
     watchChanges: false
     printErrors: false
@@ -823,7 +832,12 @@ Item {
     repeat: false
     onTriggered: {
       if (!root.barWasActive || !root.dockBarConfigLoaded || !root.dockEnabled) return
-      shellConfigSnapshotFile.reload()
+      var targetPath = root.omarchyConfigDir + "/shell.json"
+      if (shellConfigSnapshotFile.path !== targetPath) {
+        shellConfigSnapshotFile.path = targetPath
+      } else {
+        shellConfigSnapshotFile.reload()
+      }
     }
   }
 
@@ -838,23 +852,37 @@ Item {
 
   function syncMergedDockFromShellJson(raw) {
     if (root.dockActivationSynced || !root.barWasActive || !root.dockEnabled) return
-    root.dockActivationSynced = true
     try {
       var parsed = JSON.parse(String(raw || ""))
       var activeId = parsed && parsed.bar && typeof parsed.bar === "object"
         ? String(parsed.bar.id || "")
         : ""
       if (activeId !== ConfigStore.PLUGIN_ID) return
+      root.dockActivationSynced = true
       var dock = parsed && parsed.dock && typeof parsed.dock === "object" ? parsed.dock : null
-      var curVis = dock ? String(dock.visibility || (dock.autohide === true ? "hidden" : "first-app")) : "first-app"
-      if (curVis === "off") return
-      if (curVis === "always" || curVis === "first-app" || curVis === "hidden") {
-        if (root.dockBarConfig.standaloneDockVisibility !== curVis) {
-          var nextCfg = ConfigStore.withPatch(root.dockBarConfig, { standaloneDockVisibility: curVis })
-          root.dockBarConfig = nextCfg
-          dockBarConfigFile.setText(ConfigStore.serialize(nextCfg))
+      var curVis = ConfigStore.normalizeStandaloneDockVisibility(
+        dock ? (dock.visibility || (dock.autohide === true ? "hidden" : "first-app")) : "first-app"
+      )
+      if (curVis === "off") {
+        // Standalone dock was already off: leave it alone. Unless this plugin
+        // previously hid an active dock (e.g. before a shell restart/reboot),
+        // record the user's explicit "off" preference so switching away preserves it.
+        if (root.dockBarConfig.standaloneDockManaged !== true && root.dockBarConfig.standaloneDockVisibility !== "off") {
+          var preservedCfg = ConfigStore.withPatch(root.dockBarConfig, {
+            standaloneDockVisibility: "off",
+            standaloneDockManaged: false
+          })
+          root.dockBarConfig = preservedCfg
+          dockBarConfigFile.setText(ConfigStore.serialize(preservedCfg))
         }
+        return
       }
+      var nextCfg = ConfigStore.withPatch(root.dockBarConfig, {
+        standaloneDockVisibility: curVis,
+        standaloneDockManaged: true
+      })
+      root.dockBarConfig = nextCfg
+      dockBarConfigFile.setText(ConfigStore.serialize(nextCfg))
       Util.execArgv(["omarchy-dock", "visibility", "off"])
     } catch (e) {}
   }

@@ -253,28 +253,46 @@ Item {
 
   function setDockIntegration(enabled) {
     const nextEnabled = !!enabled
-    const patch = { dockEnabled: nextEnabled }
-    if (nextEnabled && root.shellDockVisibility && root.shellDockVisibility !== "off") {
-      patch.standaloneDockVisibility = root.shellDockVisibility
+    if (nextEnabled) {
+      const curVis = ConfigStore.normalizeStandaloneDockVisibility(root.shellDockVisibility)
+      const shouldHide = curVis !== "off"
+      root.patchConfig({
+        dockEnabled: true,
+        standaloneDockVisibility: curVis,
+        standaloneDockManaged: shouldHide
+      })
+      if (shouldHide) {
+        root.shellDockVisibility = "off"
+        Util.execArgv(["omarchy-dock", "visibility", "off"])
+      }
+      return
     }
-    root.patchConfig(patch)
-    const restoreVis = root.cfg.standaloneDockVisibility || "first-app"
-    Util.execArgv(["omarchy-dock", "visibility", nextEnabled ? "off" : restoreVis])
+    const restoreVis = ConfigStore.standaloneDockRestoreTarget(root.cfg)
+    root.patchConfig({
+      dockEnabled: false,
+      standaloneDockManaged: false
+    })
+    if (restoreVis && root.shellDockVisibility === "off") {
+      root.shellDockVisibility = restoreVis
+      Util.execArgv(["omarchy-dock", "visibility", restoreVis])
+    }
   }
 
   function resetDefaults() {
     const wasEnabled = root.cfg.dockEnabled
+    const restoreVis = ConfigStore.standaloneDockRestoreTarget(root.cfg)
     const savedStandalone = root.cfg.standaloneDockVisibility
     const wasSeeded = root.cfg.settingsWidgetSeeded
     const next = ConfigStore.withPatch(ConfigStore.defaults(), {
       standaloneDockVisibility: savedStandalone,
+      standaloneDockManaged: false,
       settingsWidgetSeeded: wasSeeded
     })
     root.cfg = next
     configFile.setText(ConfigStore.serialize(next))
-    if (wasEnabled !== next.dockEnabled) {
-      const restoreVis = next.standaloneDockVisibility || "first-app"
-      Util.execArgv(["omarchy-dock", "visibility", next.dockEnabled ? "off" : restoreVis])
+    if (wasEnabled && !next.dockEnabled && restoreVis && root.shellDockVisibility === "off") {
+      root.shellDockVisibility = restoreVis
+      Util.execArgv(["omarchy-dock", "visibility", restoreVis])
     }
   }
 
