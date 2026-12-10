@@ -512,6 +512,22 @@ Item {
   onWidgetHostsChanged: Qt.callLater(prunePluginBarApis)
 
   Component.onDestruction: {
+    if (root.barWasActive && root.dockEnabled) {
+      var restoreVis = ConfigStore.normalizeStandaloneDockVisibility(
+        root.dockBarConfig && root.dockBarConfig.standaloneDockVisibility
+      )
+      // Wait briefly for omarchy-shell to finish writing shell.json, then
+      // restore Omarchy's standalone dock only if another bar replaced us
+      // (leaving dock visibility untouched on omarchy-restart-shell or logout).
+      Util.execArgv([
+        "sh", "-c",
+        "sleep 0.4; cfg=\"$HOME/.config/omarchy/shell.json\"; " +
+        "[ -f \"$cfg\" ] || exit 0; " +
+        "active=$(jq -r '.bar.id // \"omarchy.bar\"' \"$cfg\" 2>/dev/null); " +
+        "if [ \"$active\" != \"$1\" ]; then omarchy-dock visibility \"$2\"; fi",
+        "sh", ConfigStore.PLUGIN_ID, restoreVis
+      ])
+    }
     for (var id in pluginBarApis) {
       root.releasePluginObjects(id)
       if (pluginBarApis[id] && typeof pluginBarApis[id].destroy === "function")
@@ -784,9 +800,79 @@ Item {
   // Live customization store (~/.config/omarchy/who-let-the-dock-bar.json).
   property var dockBarConfig: ConfigStore.defaults()
   property bool dockBarConfigLoaded: false
+  property bool barWasActive: false
+  property bool dockActivationSynced: false
+  property bool widgetRegistryRepairRequested: false
+  property bool widgetRepairTimedOut: false
   property bool legacyHideSettingsButton: false
   property bool settingsWidgetSeedAttempted: false
   readonly property string dockBarConfigPath: omarchyConfigDir + "/" + ConfigStore.CONFIG_FILENAME
+
+  FileView {
+    id: shellConfigSnapshotFile
+    path: root.omarchyConfigDir + "/shell.json"
+    blockLoading: false
+    watchChanges: false
+    printErrors: false
+    onLoaded: root.syncMergedDockFromShellJson(text())
+  }
+
+  Timer {
+    id: mergedDockSyncTimer
+    interval: 300
+    repeat: false
+    onTriggered: {
+      if (!root.barWasActive || !root.dockBarConfigLoaded || !root.dockEnabled) return
+      shellConfigSnapshotFile.reload()
+    }
+  }
+
+  function scheduleMergedDockSync() {
+    if (root.dockActivationSynced || !root.dockBarConfigLoaded || !root.barWasActive) return
+    if (!root.dockEnabled) {
+      root.dockActivationSynced = true
+      return
+    }
+    mergedDockSyncTimer.restart()
+  }
+
+  function syncMergedDockFromShellJson(raw) {
+    if (root.dockActivationSynced || !root.barWasActive || !root.dockEnabled) return
+    root.dockActivationSynced = true
+    try {
+      var parsed = JSON.parse(String(raw || ""))
+      var activeId = parsed && parsed.bar && typeof parsed.bar === "object"
+        ? String(parsed.bar.id || "")
+        : ""
+      if (activeId !== ConfigStore.PLUGIN_ID) return
+      var dock = parsed && parsed.dock && typeof parsed.dock === "object" ? parsed.dock : null
+      var curVis = dock ? String(dock.visibility || (dock.autohide === true ? "hidden" : "first-app")) : "first-app"
+      if (curVis === "off") return
+      if (curVis === "always" || curVis === "first-app" || curVis === "hidden") {
+        if (root.dockBarConfig.standaloneDockVisibility !== curVis) {
+          var nextCfg = ConfigStore.withPatch(root.dockBarConfig, { standaloneDockVisibility: curVis })
+          root.dockBarConfig = nextCfg
+          dockBarConfigFile.setText(ConfigStore.serialize(nextCfg))
+        }
+      }
+      Util.execArgv(["omarchy-dock", "visibility", "off"])
+    } catch (e) {}
+  }
+
+  Timer {
+    id: widgetRepairWatchdog
+    interval: 1500
+    repeat: false
+    onTriggered: root.widgetRepairTimedOut = true
+  }
+
+  function maybeRepairWidgetRegistry() {
+    if (root.widgetRegistryRepairRequested || !root.brokenWidgetSnapshot) return
+    root.widgetRegistryRepairRequested = true
+    root.widgetRepairTimedOut = false
+    widgetRepairWatchdog.restart()
+    Util.execArgv(["omarchy-shell", "shell", "rescanPlugins"])
+  }
 
   function maybeSeedSettingsWidget() {
     if (root.settingsWidgetSeedAttempted || !root.dockBarConfigLoaded) return
@@ -843,11 +929,13 @@ Item {
       root.dockBarConfig = ConfigStore.parseJson(rawText)
       root.dockBarConfigLoaded = true
       Qt.callLater(root.maybeSeedSettingsWidget)
+      Qt.callLater(root.scheduleMergedDockSync)
     }
     onLoadFailed: {
       root.dockBarConfig = ConfigStore.defaults()
       root.dockBarConfigLoaded = true
       Qt.callLater(root.maybeSeedSettingsWidget)
+      Qt.callLater(root.scheduleMergedDockSync)
     }
     onFileChanged: reload()
   }
@@ -1058,10 +1146,33 @@ Item {
   // hands it to the slot of whichever section shows it (WidgetPool).
   property var widgetMemo: ({})
   readonly property var layoutWidgets: BarModel.layoutWidgets(layoutConfig, widgetMemo)
+  readonly property bool brokenWidgetSnapshot: root.barWidgetRegistry !== fallbackBarWidgetRegistry
+    && BarModel.hasNullWidgetComponents(
+      root.layoutWidgets,
+      root.barWidgetRegistry ? root.barWidgetRegistry.widgets : null,
+      root.customModuleType,
+      root.canonicalWidgetId
+    )
+
+  onBrokenWidgetSnapshotChanged: {
+    if (brokenWidgetSnapshot) {
+      Qt.callLater(root.maybeRepairWidgetRegistry)
+    } else {
+      widgetRepairWatchdog.stop()
+      root.widgetRepairTimedOut = false
+    }
+  }
+
+  onBarWidgetRegistryChanged: Qt.callLater(root.maybeRepairWidgetRegistry)
 
   onBarConfigChanged: {
+    if (barConfig && String(barConfig.id || "") === ConfigStore.PLUGIN_ID) {
+      root.barWasActive = true
+    }
     applyBarConfig()
     Qt.callLater(root.maybeSeedSettingsWidget)
+    Qt.callLater(root.scheduleMergedDockSync)
+    Qt.callLater(root.maybeRepairWidgetRegistry)
   }
 
   function layoutEntries(region) {
@@ -2657,7 +2768,7 @@ Item {
       }
       readonly property real visibleAlpha: root.fadeOnHide ? Math.max(0, 1 - barWindow.hideProgress) : 1
 
-      opacity: (barWindow.settle === "" && !barWindow.resizeDue) ? visibleAlpha : 0
+      opacity: (barWindow.settle === "" && !barWindow.resizeDue && (!root.brokenWidgetSnapshot || root.widgetRepairTimedOut)) ? visibleAlpha : 0
       readonly property real pillRadius: ConfigStore.resolveRadius(root.dockBarConfig, Math.min(width, height), Style.space(root.dockBarConfig.cornerRadius !== undefined ? Number(root.dockBarConfig.cornerRadius) : 28))
       readonly property real topLeftRadius: root.cornerTopLeft ? pillRadius : 0
       readonly property real topRightRadius: root.cornerTopRight ? pillRadius : 0
@@ -2689,11 +2800,11 @@ Item {
       onHeightChanged: root.noteWidgetsMoved()
 
       Behavior on width {
-        enabled: barWindow.presented && !root.vertical && barWindow.settle === ""
+        enabled: barWindow.presented && !root.vertical && barWindow.settle === "" && !root.brokenWidgetSnapshot
         NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic }
       }
       Behavior on height {
-        enabled: barWindow.presented && root.vertical && barWindow.settle === ""
+        enabled: barWindow.presented && root.vertical && barWindow.settle === "" && !root.brokenWidgetSnapshot
         NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic }
       }
 

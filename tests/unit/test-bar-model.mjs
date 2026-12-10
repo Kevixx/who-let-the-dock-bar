@@ -59,3 +59,28 @@ test("dragDistanceOutside returns 0 inside strip and positive distance outside",
   assert.equal(BarModel.dragDistanceOutside({ x: 100, y: 20 }, 1000, 40), 0);
   assert.equal(BarModel.dragDistanceOutside({ x: 100, y: 70 }, 1000, 40), 30);
 });
+
+test("hasNullWidgetComponents detects Omarchy createObject null-component snapshots", () => {
+  const layout = BarModel.layoutWidgets({
+    left: [{ id: "omarchy.menu" }],
+    center: [{ id: "omarchy.clock" }],
+    right: [{ id: "omarchy.tray" }]
+  }, {});
+
+  // Empty fallback registry is not considered broken.
+  assert.equal(BarModel.hasNullWidgetComponents(layout, {}), false);
+
+  // Recreated PluginBarWidgetRegistryApi with all null components triggers repair.
+  assert.equal(BarModel.hasNullWidgetComponents(layout, {
+    "omarchy.menu": { component: null, metadata: {} },
+    "omarchy.clock": { component: null, metadata: {} },
+    "omarchy.tray": { component: null, metadata: {} }
+  }), true);
+
+  // Live registry with actual Component objects does not trigger repair.
+  assert.equal(BarModel.hasNullWidgetComponents(layout, {
+    "omarchy.menu": { component: { status: 1 }, metadata: {} },
+    "omarchy.clock": { component: { status: 1 }, metadata: {} },
+    "omarchy.tray": { component: null, metadata: {} }
+  }), false);
+});

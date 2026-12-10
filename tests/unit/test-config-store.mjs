@@ -158,4 +158,9 @@ test("resolveSlideDirection and resolveSlideOffset support auto and custom up/do
 
   const right = ConfigStore.resolveSlideOffset("right", 1, 660, 4, 600, 34, 1920, 38, 6);
   assert.equal(660 + right.x, 1926);
+
+  assert.equal(ConfigStore.normalizeStandaloneDockVisibility("always"), "always");
+  assert.equal(ConfigStore.normalizeStandaloneDockVisibility("hidden"), "hidden");
+  assert.equal(ConfigStore.normalizeStandaloneDockVisibility("off"), "first-app");
+  assert.equal(ConfigStore.normalizeStandaloneDockVisibility("invalid"), "first-app");
 });
