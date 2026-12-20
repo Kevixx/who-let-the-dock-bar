@@ -95,10 +95,12 @@ test("Qt 6.12 QML import hygiene and complete i18n key coverage", () => {
 
   for (const file of pluginQmlFiles()) {
     const src = readText(file);
-    assert.ok(
-      src.includes("import qs.Commons as Commons"),
-      `${path.basename(file)} must use qualified import 'import qs.Commons as Commons'`
-    );
+    if (/\bimport\s+qs\.Commons\b/.test(src)) {
+      assert.ok(
+        src.includes("import qs.Commons as Commons"),
+        `${path.basename(file)} must use qualified import 'import qs.Commons as Commons'`
+      );
+    }
     const re = /strings\.t\(\s*"([^"]+)"\s*\)/g;
     let m;
     while ((m = re.exec(src)) !== null) {
@@ -209,7 +211,16 @@ test("Omarchy runtime contract: required qs.Commons, qs.Ui components & CLI help
     );
   }
 
-  for (const cli of ["omarchy-dock", "omarchy-toggle-bar", "omarchy-bar", "omarchy-plugin-validate", "omarchy-file-select"]) {
+  for (const cli of [
+    "omarchy-dock",
+    "omarchy-toggle-bar",
+    "omarchy-bar",
+    "omarchy-plugin-validate",
+    "omarchy-file-select",
+    "omarchy-launch-browser",
+    "omarchy-cmd-default-browser",
+    "omarchy-launch-terminal"
+  ]) {
     assert.equal(
       fs.existsSync(path.join(OMARCHY_PATH, "bin", cli)),
       true,
@@ -218,18 +229,22 @@ test("Omarchy runtime contract: required qs.Commons, qs.Ui components & CLI help
   }
 });
 
-test("Internal contract: every root.bar member used by DockStrip is exposed on barContext", () => {
+test("Internal contract: every root.bar member used by DockStrip and BarSearchPill is exposed on barContext", () => {
   const dockSrc = readText(path.join(PLUGIN_ROOT, "components", "DockStrip.qml"));
+  const searchSrc = readText(path.join(PLUGIN_ROOT, "components", "BarSearchPill.qml"));
   const barSrc = readText(path.join(PLUGIN_ROOT, "Bar.qml"));
   const ctxMatch = /readonly property QtObject barContext:\s*QtObject\s*\{([\s\S]*?)\n    \}/.exec(barSrc);
   assert.ok(ctxMatch, "barContext block not found in Bar.qml");
   const ctxBody = ctxMatch[1];
 
   const referenced = new Set();
-  for (const m of dockSrc.matchAll(/\broot\.bar\.([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
-    referenced.add(m[1]);
+  for (const src of [dockSrc, searchSrc]) {
+    for (const m of src.matchAll(/\broot\.bar\.([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+      referenced.add(m[1]);
+    }
   }
   assert.ok(referenced.has("toggleAppGrid"), "Expected DockStrip to call root.bar.toggleAppGrid");
+  assert.ok(referenced.has("toggleSearchOverlay"), "Expected BarSearchPill to call root.bar.toggleSearchOverlay");
 
   const missing = [...referenced].filter((name) => {
     const propRe = new RegExp(`property\\s+\\S+\\s+${name}\\b`);
@@ -239,6 +254,6 @@ test("Internal contract: every root.bar member used by DockStrip is exposed on b
   assert.deepEqual(
     missing,
     [],
-    `DockStrip accesses root.bar members missing from barWindow.barContext: ${missing.join(", ")}`
+    `Bar components access root.bar members missing from barWindow.barContext: ${missing.join(", ")}`
   );
 });

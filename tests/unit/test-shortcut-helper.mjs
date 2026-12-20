@@ -176,3 +176,31 @@ test("re-assigning an existing combo deduplicates managed entries and respects h
   assert.equal(ShortcutHelper.isDefaultToggleActive('o.bind("SUPER + Q", "Browser", "brave")\n'), true);
   assert.equal(ShortcutHelper.isDefaultToggleActive('o.rebind("SUPER + SHIFT + SPACE", "Other", "kitty")\n'), false);
 });
+
+test("search bar shortcut coexists cleanly and deduplicates with global and island shortcuts", () => {
+  const initial = 'o.bind("SUPER + Q", "Browser", "brave")\n';
+  const s1 = ShortcutHelper.applyToggleBinding(initial, "SUPER + SHIFT + SPACE");
+  const s2 = ShortcutHelper.applySearchToggleBinding(s1.content, "SUPER + K");
+  assert.equal(s2.ok, true);
+  assert.equal(ShortcutHelper.detectToggleBinding(s2.content), "SUPER + SHIFT + SPACE");
+  assert.equal(ShortcutHelper.detectSearchBinding(s2.content), "SUPER + K");
+  assert.match(s2.content, /o\.bind\("SUPER \+ K", "Search Bar", "omarchy-shell io\.github\.kevixx\.who-let-the-dock-bar search"\)/);
+
+  // Reassigning global combo onto search clears global cleanly; reclaiming restores global.
+  const s3 = ShortcutHelper.applySearchToggleBinding(s2.content, "SUPER + SHIFT + SPACE");
+  assert.equal(s3.ok, true);
+  assert.equal(ShortcutHelper.detectToggleBinding(s3.content), "");
+  assert.equal(ShortcutHelper.detectSearchBinding(s3.content), "SUPER + SHIFT + SPACE");
+
+  const s4 = ShortcutHelper.applyToggleBinding(s3.content, "SUPER + SHIFT + SPACE");
+  assert.equal(s4.ok, true);
+  assert.equal(ShortcutHelper.detectToggleBinding(s4.content), "SUPER + SHIFT + SPACE");
+  assert.equal(ShortcutHelper.detectSearchBinding(s4.content), "");
+
+  // Removing search shortcut leaves other bindings untouched.
+  const s5 = ShortcutHelper.applySearchToggleBinding(s4.content, "ALT + SPACE");
+  const s6 = ShortcutHelper.removeSearchToggleBinding(s5.content);
+  assert.equal(s6.ok, true);
+  assert.equal(ShortcutHelper.detectSearchBinding(s6.content), "");
+  assert.equal(ShortcutHelper.detectToggleBinding(s6.content), "SUPER + SHIFT + SPACE");
+});

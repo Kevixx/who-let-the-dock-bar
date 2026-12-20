@@ -31,12 +31,17 @@ Item {
   property var shellLayoutWidgets: []
   property string detectedShortcut: ""
   property bool defaultShortcutActive: true
+  property string detectedSearchShortcut: ""
   property var detectedIslandShortcuts: ({})
   property string shortcutDraft: ""
   property string shortcutStatus: ""
   property bool shortcutStatusError: false
+  property string searchShortcutDraft: ""
+  property string searchShortcutStatus: ""
+  property bool searchShortcutStatusError: false
   property bool previewingHide: false
   property bool recordingShortcut: false
+  property bool recordingSearchShortcut: false
   property bool pickingImage: false
   property string imagePickerError: ""
   property var activeSlider: null
@@ -55,6 +60,7 @@ Item {
     const clean = ShortcutHelper.sanitizeCombo(shortcutDraft)
     if (!clean) return ""
     if (!editingAll && effectiveGlobalShortcut && clean === effectiveGlobalShortcut) return strings.t("islandAll")
+    if (detectedSearchShortcut && clean === detectedSearchShortcut) return strings.t("section.search")
     const map = detectedIslandShortcuts || {}
     for (const id in map) {
       if (id === selectedIslandId) continue
@@ -65,9 +71,23 @@ Item {
     }
     return ""
   }
+  readonly property string searchShortcutConflictOwner: {
+    const clean = ShortcutHelper.sanitizeCombo(searchShortcutDraft)
+    if (!clean) return ""
+    if (effectiveGlobalShortcut && clean === effectiveGlobalShortcut) return strings.t("islandAll")
+    const map = detectedIslandShortcuts || {}
+    for (const id in map) {
+      if (map[id] !== clean) continue
+      if (id === "main") return root.cfg.mainName || strings.t("islandMain")
+      const isl = ConfigStore.findIsland(root.cfg, id)
+      return isl ? isl.name : id
+    }
+    return ""
+  }
 
   onSelectedIslandIdChanged: {
     root.recordingShortcut = false
+    root.recordingSearchShortcut = false
     root.shortcutStatus = ""
     root.shortcutStatusError = false
     root.shortcutDraft = root.activeDetectedShortcut || (root.editingAll ? (root.effectiveGlobalShortcut || ShortcutHelper.DEFAULT_SHORTCUT) : "")
@@ -228,6 +248,10 @@ Item {
     directory: Qt.resolvedUrl("i18n")
   }
 
+  DefaultBrowserProbe {
+    id: browserProbe
+  }
+
   function validateSelectedIsland() {
     if (root.pendingSelectedIsland.length > 0) {
       const target = root.pendingSelectedIsland
@@ -366,10 +390,14 @@ Item {
       root.bindingsLoadState = "loaded"
       root.bindingsContent = content
       root.detectedShortcut = ShortcutHelper.detectToggleBinding(content)
+      root.detectedSearchShortcut = ShortcutHelper.detectSearchBinding(content)
       root.detectedIslandShortcuts = ShortcutHelper.detectIslandBindings(content)
       root.defaultShortcutActive = ShortcutHelper.isDefaultToggleActive(content)
       if (!root.shortcutDraft) {
         root.shortcutDraft = root.activeDetectedShortcut || (root.editingAll ? (root.effectiveGlobalShortcut || ShortcutHelper.DEFAULT_SHORTCUT) : "")
+      }
+      if (!root.searchShortcutDraft && root.detectedSearchShortcut) {
+        root.searchShortcutDraft = root.detectedSearchShortcut
       }
       if (root.pendingShortcutOp) {
         const op = root.pendingShortcutOp
@@ -386,6 +414,7 @@ Item {
       root.bindingsContent = ""
       if (isMissing) {
         root.detectedShortcut = ""
+        root.detectedSearchShortcut = ""
         root.detectedIslandShortcuts = ({})
         root.defaultShortcutActive = true
         if (!root.shortcutDraft) {
@@ -413,16 +442,27 @@ Item {
         const op = root.savingShortcutOp
         root.savingShortcutOp = null
         root.detectedShortcut = ShortcutHelper.detectToggleBinding(root.bindingsContent)
+        root.detectedSearchShortcut = ShortcutHelper.detectSearchBinding(root.bindingsContent)
         root.detectedIslandShortcuts = ShortcutHelper.detectIslandBindings(root.bindingsContent)
         root.defaultShortcutActive = ShortcutHelper.isDefaultToggleActive(root.bindingsContent)
-        if (op.scope === root.selectedIslandId) {
-          root.shortcutDraft = op.action === "remove" ? "" : op.combo
-        }
-        if (!op.silent) {
-          root.shortcutStatusError = false
-          root.shortcutStatus = op.action === "remove"
-            ? strings.t("shortcutCleared")
-            : strings.t("shortcutApplied")
+        if (op.scope === "search") {
+          root.searchShortcutDraft = op.action === "remove" ? "" : op.combo
+          if (!op.silent) {
+            root.searchShortcutStatusError = false
+            root.searchShortcutStatus = op.action === "remove"
+              ? strings.t("searchShortcutCleared")
+              : strings.t("shortcutApplied")
+          }
+        } else {
+          if (op.scope === root.selectedIslandId) {
+            root.shortcutDraft = op.action === "remove" ? "" : op.combo
+          }
+          if (!op.silent) {
+            root.shortcutStatusError = false
+            root.shortcutStatus = op.action === "remove"
+              ? strings.t("shortcutCleared")
+              : strings.t("shortcutApplied")
+          }
         }
         Util.execArgv(["hyprctl", "reload"])
       }
@@ -557,6 +597,7 @@ Item {
       if (ConfigStore.ownerIslandOfWidget(root.cfg, list[i].stableId) === id) count++
     }
     if (root.cfg.dockEnabled && root.cfg.dockIslandId === id) count++
+    if (root.cfg.searchEnabled && root.cfg.searchIslandId === id) count++
     return count
   }
 
@@ -575,6 +616,10 @@ Item {
 
   function setDockIsland(islandId) {
     root.saveConfig(ConfigStore.assignDockToIsland(root.cfg, islandId))
+  }
+
+  function setSearchIsland(islandId) {
+    root.saveConfig(ConfigStore.assignSearchToIsland(root.cfg, islandId))
   }
 
   function setSettingsWidgetInBar(show) {
@@ -677,6 +722,7 @@ Item {
     if (k === Qt.Key_Return || k === Qt.Key_Enter) return "RETURN"
     if (k === Qt.Key_Backspace) return "BACKSPACE"
     if (k === Qt.Key_QuoteLeft || k === Qt.Key_AsciiTilde) return "GRAVE"
+    if (k === Qt.Key_Slash) return "SLASH"
     if (k >= Qt.Key_F1 && k <= Qt.Key_F12) return "F" + String(k - Qt.Key_F1 + 1)
     if (k >= Qt.Key_A && k <= Qt.Key_Z) return String.fromCharCode(k)
     if (k >= Qt.Key_0 && k <= Qt.Key_9) return String.fromCharCode(k)
@@ -684,9 +730,11 @@ Item {
   }
 
   function captureShortcutEvent(event) {
-    if (!root.recordingShortcut) return false
+    if (!root.recordingShortcut && !root.recordingSearchShortcut) return false
+    const forSearch = root.recordingSearchShortcut
     if (event.key === Qt.Key_Escape) {
       root.recordingShortcut = false
+      root.recordingSearchShortcut = false
       event.accepted = true
       return true
     }
@@ -703,13 +751,25 @@ Item {
     parts.push(keyName)
     const combo = ShortcutHelper.sanitizeCombo(parts.join(" + "))
     root.recordingShortcut = false
-    if (combo) {
-      root.shortcutDraft = combo
-      root.shortcutStatus = ""
-      root.shortcutStatusError = false
+    root.recordingSearchShortcut = false
+    if (forSearch) {
+      if (combo) {
+        root.searchShortcutDraft = combo
+        root.searchShortcutStatus = ""
+        root.searchShortcutStatusError = false
+      } else {
+        root.searchShortcutStatusError = true
+        root.searchShortcutStatus = strings.t("shortcutInvalid")
+      }
     } else {
-      root.shortcutStatusError = true
-      root.shortcutStatus = strings.t("shortcutInvalid")
+      if (combo) {
+        root.shortcutDraft = combo
+        root.shortcutStatus = ""
+        root.shortcutStatusError = false
+      } else {
+        root.shortcutStatusError = true
+        root.shortcutStatus = strings.t("shortcutInvalid")
+      }
     }
     event.accepted = true
     return true
@@ -720,6 +780,10 @@ Item {
     let res = null
     if (op.scope === "all") {
       res = ShortcutHelper.applyToggleBinding(existingText, op.combo)
+    } else if (op.scope === "search") {
+      res = op.action === "remove"
+        ? ShortcutHelper.removeSearchToggleBinding(existingText)
+        : ShortcutHelper.applySearchToggleBinding(existingText, op.combo)
     } else if (op.action === "remove") {
       res = ShortcutHelper.removeIslandToggleBinding(existingText, op.scope)
     } else {
@@ -729,10 +793,16 @@ Item {
       shortcutOpTimer.stop()
       root.savingShortcutOp = null
       if (!op.silent) {
-        root.shortcutStatusError = true
-        root.shortcutStatus = (res && res.error === "ambiguous_markers")
+        const msg = (res && res.error === "ambiguous_markers")
           ? strings.t("shortcutAmbiguousMarkers")
           : strings.t("shortcutInvalid")
+        if (op.scope === "search") {
+          root.searchShortcutStatusError = true
+          root.searchShortcutStatus = msg
+        } else {
+          root.shortcutStatusError = true
+          root.shortcutStatus = msg
+        }
       }
       return
     }
@@ -741,16 +811,27 @@ Item {
       shortcutOpTimer.stop()
       root.savingShortcutOp = null
       root.detectedShortcut = ShortcutHelper.detectToggleBinding(res.content)
+      root.detectedSearchShortcut = ShortcutHelper.detectSearchBinding(res.content)
       root.detectedIslandShortcuts = ShortcutHelper.detectIslandBindings(res.content)
       root.defaultShortcutActive = ShortcutHelper.isDefaultToggleActive(res.content)
-      if (op.scope === root.selectedIslandId) {
-        root.shortcutDraft = op.action === "remove" ? "" : op.combo
-      }
-      if (!op.silent) {
-        root.shortcutStatusError = false
-        root.shortcutStatus = op.action === "remove"
-          ? strings.t("shortcutCleared")
-          : strings.t("shortcutApplied")
+      if (op.scope === "search") {
+        root.searchShortcutDraft = op.action === "remove" ? "" : op.combo
+        if (!op.silent) {
+          root.searchShortcutStatusError = false
+          root.searchShortcutStatus = op.action === "remove"
+            ? strings.t("searchShortcutCleared")
+            : strings.t("shortcutApplied")
+        }
+      } else {
+        if (op.scope === root.selectedIslandId) {
+          root.shortcutDraft = op.action === "remove" ? "" : op.combo
+        }
+        if (!op.silent) {
+          root.shortcutStatusError = false
+          root.shortcutStatus = op.action === "remove"
+            ? strings.t("shortcutCleared")
+            : strings.t("shortcutApplied")
+        }
       }
       Util.execArgv(["hyprctl", "reload"])
       return
@@ -758,6 +839,44 @@ Item {
     root.savingShortcutOp = op
     shortcutOpTimer.restart()
     bindingsFile.setText(res.content)
+  }
+
+  function applySearchShortcut(rawCombo) {
+    if (root.applyingShortcut) return
+    const clean = ShortcutHelper.sanitizeCombo(rawCombo)
+    if (!clean) {
+      root.searchShortcutStatusError = true
+      root.searchShortcutStatus = strings.t("shortcutInvalid")
+      return
+    }
+    root.searchShortcutStatusError = false
+    root.searchShortcutStatus = ""
+    root.pendingShortcutOp = {
+      scope: "search",
+      action: "set",
+      combo: clean,
+      label: "",
+      silent: false
+    }
+    root.bindingsLoadState = "loading"
+    shortcutOpTimer.restart()
+    bindingsFile.reload()
+  }
+
+  function clearSearchShortcut() {
+    if (root.applyingShortcut) return
+    root.searchShortcutStatusError = false
+    root.searchShortcutStatus = ""
+    root.pendingShortcutOp = {
+      scope: "search",
+      action: "remove",
+      combo: "",
+      label: "",
+      silent: false
+    }
+    root.bindingsLoadState = "loading"
+    shortcutOpTimer.restart()
+    bindingsFile.reload()
   }
 
   function applyShortcut(rawCombo) {
@@ -986,7 +1105,10 @@ Item {
     onTriggered: root.flushIslandHighlight(root.hoveredIslandPillId)
   }
 
-  onOpenedChanged: if (!opened) root.clearIslandHighlight()
+  onOpenedChanged: {
+    if (opened) browserProbe.refresh()
+    else root.clearIslandHighlight()
+  }
   Component.onDestruction: root.clearIslandHighlight()
 
   function close() {
@@ -1456,7 +1578,7 @@ Item {
       anchors.fill: parent
       focus: root.opened
       Keys.onPressed: function(event) {
-        if (root.recordingShortcut) {
+        if (root.recordingShortcut || root.recordingSearchShortcut) {
           root.captureShortcutEvent(event)
           return
         }
@@ -1876,6 +1998,29 @@ Item {
                         }
                       }
                     }
+
+                    Button {
+                      visible: root.cfg.searchEnabled
+                      readonly property bool searchOnThisIsland: root.cfg.searchIslandId === root.selectedIslandId
+                      readonly property var searchOtherIsland: (!searchOnThisIsland && root.cfg.searchIslandId !== "main")
+                        ? ConfigStore.findIsland(root.cfg, root.cfg.searchIslandId)
+                        : null
+                      text: searchOtherIsland
+                        ? (strings.t("islandSearchBarChip") + " (" + searchOtherIsland.name + ")")
+                        : strings.t("islandSearchBarChip")
+                      bordered: true
+                      selected: searchOnThisIsland
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      fontSize: Style.font.caption
+                      onClicked: {
+                        if (root.editingMain) {
+                          if (!searchOnThisIsland) root.setSearchIsland("main")
+                        } else {
+                          root.setSearchIsland(searchOnThisIsland ? "main" : root.selectedIslandId)
+                        }
+                      }
+                    }
                   }
 
                   PlainText {
@@ -2190,6 +2335,7 @@ Item {
                   foreground: Commons.Color.popups.text
                   accent: Commons.Color.accent
                   onClicked: {
+                    root.recordingSearchShortcut = false
                     root.recordingShortcut = !root.recordingShortcut
                     if (root.recordingShortcut) keyScope.forceActiveFocus()
                   }
@@ -3302,6 +3448,227 @@ Item {
               label: strings.t("dockShowAppsButton")
               checked: root.cfg.dockShowAppsButton
               onToggled: root.patchConfig({ dockShowAppsButton: !root.cfg.dockShowAppsButton })
+            }
+
+            PanelSeparator { Layout.fillWidth: true }
+
+            // === 6. Multifunctional Search Bar ===
+            ScopedSectionHeader {
+              text: strings.t("section.search")
+              globalOnly: true
+            }
+
+            ToggleRow {
+              label: strings.t("searchEnabled")
+              hint: strings.t("searchEnabledHint")
+              checked: root.cfg.searchEnabled
+              onToggled: root.patchConfig({ searchEnabled: !root.cfg.searchEnabled })
+            }
+
+            BorderSurface {
+              visible: root.cfg.searchEnabled
+              Layout.fillWidth: true
+              implicitHeight: searchEngineInfoText.implicitHeight + Style.space(14)
+              radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(6)) : Style.space(4)
+              color: Util.alpha(Commons.Color.popups.text, 0.04)
+              borderSpec: Border.flat(Util.alpha(Commons.Color.popups.text, 0.14), 1)
+
+              PlainText {
+                id: searchEngineInfoText
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: Style.space(10)
+                anchors.rightMargin: Style.space(10)
+                text: strings.t("searchDefaultBrowserInfo").arg(browserProbe.summaryLabel)
+                font.pixelSize: Style.font.caption
+                color: Util.alpha(Commons.Color.popups.text, 0.72)
+                wrapMode: Text.WordWrap
+              }
+            }
+
+            ColumnLayout {
+              visible: root.cfg.searchEnabled && root.hasExtraIslands
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+
+              PlainText { text: strings.t("searchHostIsland") }
+
+              Flow {
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+
+                Button {
+                  text: root.cfg.mainName || strings.t("islandMain")
+                  bordered: true
+                  selected: root.cfg.searchIslandId === "main"
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  fontSize: Style.font.caption
+                  onHovered: function(h) { root.setHoveredIslandPill("main", h) }
+                  onClicked: root.setSearchIsland("main")
+                }
+
+                Repeater {
+                  model: root.cfg.islands
+
+                  Button {
+                    required property var modelData
+                    text: modelData.name
+                    bordered: true
+                    selected: root.cfg.searchIslandId === modelData.id
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onHovered: function(h) { root.setHoveredIslandPill(modelData.id, h) }
+                    onClicked: root.setSearchIsland(modelData.id)
+                  }
+                }
+              }
+            }
+
+            ColumnLayout {
+              visible: root.cfg.searchEnabled && root.cfg.searchIslandId === "main"
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+
+              PlainText { text: strings.t("searchSection") }
+
+              ButtonGroup {
+                value: root.cfg.searchSection
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                options: [
+                  { value: "left", label: strings.t("dockSection.left") },
+                  { value: "centerBegin", label: strings.t("dockSection.centerBegin") },
+                  { value: "centerEnd", label: strings.t("dockSection.centerEnd") },
+                  { value: "right", label: strings.t("dockSection.right") }
+                ]
+                onChanged: function(val) { root.patchConfig({ searchSection: val }) }
+              }
+            }
+
+            ColumnLayout {
+              visible: root.cfg.searchEnabled
+              Layout.fillWidth: true
+              spacing: Style.space(8)
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                PlainText {
+                  text: strings.t("searchShortcutCurrent") + ":"
+                  color: Util.alpha(Commons.Color.popups.text, 0.72)
+                }
+                PlainText {
+                  text: root.detectedSearchShortcut.length > 0
+                    ? root.detectedSearchShortcut
+                    : strings.t("searchShortcutUnset")
+                  font.bold: root.detectedSearchShortcut.length > 0
+                  color: root.detectedSearchShortcut.length > 0
+                    ? Commons.Color.accent
+                    : Util.alpha(Commons.Color.popups.text, 0.58)
+                  Layout.fillWidth: true
+                  elide: Text.ElideRight
+                }
+                Button {
+                  visible: root.detectedSearchShortcut.length > 0
+                  text: strings.t("shortcutClear")
+                  bordered: true
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  fontSize: Style.font.caption
+                  onClicked: {
+                    root.recordingSearchShortcut = false
+                    root.clearSearchShortcut()
+                  }
+                }
+              }
+
+              Flow {
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+
+                Repeater {
+                  model: ShortcutHelper.SEARCH_PRESETS
+                  delegate: Button {
+                    required property string modelData
+                    text: modelData
+                    bordered: true
+                    selected: root.searchShortcutDraft === modelData
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: {
+                      root.recordingSearchShortcut = false
+                      root.searchShortcutDraft = modelData
+                    }
+                  }
+                }
+              }
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+
+                TextField {
+                  id: searchShortcutInput
+                  Layout.fillWidth: true
+                  text: root.searchShortcutDraft
+                  placeholderText: strings.t("searchShortcutPlaceholder")
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  onTextEdited: {
+                    root.recordingSearchShortcut = false
+                    root.searchShortcutDraft = text
+                  }
+                  onAccepted: root.applySearchShortcut(text)
+                }
+
+                Button {
+                  text: root.recordingSearchShortcut ? strings.t("shortcutRecording") : strings.t("shortcutRecord")
+                  bordered: true
+                  selected: root.recordingSearchShortcut
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  onClicked: {
+                    root.recordingShortcut = false
+                    root.recordingSearchShortcut = !root.recordingSearchShortcut
+                    if (root.recordingSearchShortcut) keyScope.forceActiveFocus()
+                  }
+                }
+
+                Button {
+                  text: root.applyingShortcut ? strings.t("shortcutSaving") : strings.t("shortcutApply")
+                  bordered: true
+                  selected: true
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  onClicked: {
+                    root.recordingSearchShortcut = false
+                    root.applySearchShortcut(searchShortcutInput.text)
+                  }
+                }
+              }
+
+              PlainText {
+                visible: root.searchShortcutConflictOwner.length > 0
+                text: strings.t("shortcutConflict").arg(root.searchShortcutConflictOwner)
+                font.pixelSize: Style.font.caption
+                color: Commons.Color.urgent
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+              }
+
+              PlainText {
+                visible: root.searchShortcutStatus.length > 0
+                text: root.searchShortcutStatus
+                font.pixelSize: Style.font.caption
+                color: root.searchShortcutStatusError ? Commons.Color.urgent : Commons.Color.accent
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+              }
             }
 
             Item { Layout.preferredHeight: Style.space(4) }

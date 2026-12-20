@@ -1379,3 +1379,28 @@ test("islands: per-island display targeting (all, primary, specific displays, to
   assert.deepEqual(roundTripped.mainDisplays, ["eDP-2"]);
   assert.deepEqual(ConfigStore.findIsland(roundTripped, "island-2").displays, ["eDP-2"]);
 });
+
+test("search bar config defaults, normalization, island assignment & deletion fallback", () => {
+  const base = ConfigStore.defaults();
+  assert.equal(base.searchEnabled, false);
+  assert.equal(base.searchSection, "centerEnd");
+  assert.equal(base.searchIslandId, "main");
+
+  const normalized = ConfigStore.normalize({
+    searchEnabled: true,
+    searchSection: "left"
+  });
+  assert.equal(normalized.searchEnabled, true);
+  assert.equal(normalized.searchSection, "left");
+
+  // Invalid section falls back safely.
+  const invalid = ConfigStore.normalize({ searchSection: "bogus" });
+  assert.equal(invalid.searchSection, "centerEnd");
+
+  // Assigning search bar to Island 2 and deleting Island 2 safely returns it to Main.
+  let cfg = ConfigStore.createIsland(normalized, "top").cfg;
+  cfg = ConfigStore.assignSearchToIsland(cfg, "island-2");
+  assert.equal(cfg.searchIslandId, "island-2");
+  cfg = ConfigStore.deleteIsland(cfg, "island-2");
+  assert.equal(cfg.searchIslandId, "main");
+});

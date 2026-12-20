@@ -1317,6 +1317,9 @@ Item {
   readonly property real dockIconGapPercent: Number(mainIslandCfg.dockIconGapPercent !== undefined ? mainIslandCfg.dockIconGapPercent : 35)
   readonly property bool dockShowRunning: dockBarConfig.dockShowRunning !== false
   readonly property bool dockShowAppsButton: dockBarConfig.dockShowAppsButton !== false
+  readonly property bool searchEnabled: dockBarConfig.searchEnabled === true
+  readonly property string searchSection: String(dockBarConfig.searchSection || "centerEnd")
+  readonly property string searchIslandId: String(dockBarConfig.searchIslandId || "main")
   readonly property bool centeredFixedMode: String(mainIslandCfg.lengthMode || "auto") !== "auto"
   readonly property string barAlignment: String(mainIslandCfg.barAlignment || "center")
   readonly property string cornerTopLeft: ConfigStore.normalizeCornerMode(mainIslandCfg.cornerTopLeft, mainIslandCfg.unroundedCornerStyle, "in")
@@ -2679,7 +2682,13 @@ Item {
   }
 
   function toggleAppGrid() {
+    if (barSearchOverlay.opened) barSearchOverlay.close()
     barAppGrid.toggle()
+  }
+
+  function toggleSearchOverlay() {
+    if (barAppGrid.opened) barAppGrid.close()
+    barSearchOverlay.toggle()
   }
 
   function previewIsland(islandId) {
@@ -2735,7 +2744,11 @@ Item {
     target: ConfigStore.PLUGIN_ID
 
     function apps(): void {
-      barAppGrid.toggle()
+      root.toggleAppGrid()
+    }
+
+    function search(): void {
+      root.toggleSearchOverlay()
     }
 
     function previewIsland(islandId: string): void {
@@ -2828,7 +2841,7 @@ Item {
   // countdown the moment the pointer leaves. Islands with independent timed
   // modes or custom delays run their own per-island timers instead.
   readonly property bool timedHideShouldRun: {
-    if (root.barHidden || barAppGrid.opened || root.activePopout !== null) return false
+    if (root.barHidden || barAppGrid.opened || barSearchOverlay.opened || root.activePopout !== null) return false
     var list = allPanels()
     var hasSyncedTimed = false
     for (var i = 0; i < list.length; i++) {
@@ -2864,6 +2877,11 @@ Item {
 
   BarAppGrid {
     id: barAppGrid
+    bar: root
+  }
+
+  BarSearchOverlay {
+    id: barSearchOverlay
     bar: root
   }
 
@@ -3087,10 +3105,11 @@ Item {
         : Qt.rgba(1, 1, 1, islandTextShadowAlpha)
     }
     readonly property bool islandHasDock: root.dockEnabled && root.dockIslandId === islandId
+    readonly property bool islandHasSearch: root.searchEnabled && root.searchIslandId === islandId
     readonly property real islandDockIconScale: Number(islandCfg.dockIconScale !== undefined ? islandCfg.dockIconScale : 0.62)
     readonly property real islandDockIconGapPercent: Number(islandCfg.dockIconGapPercent !== undefined ? islandCfg.dockIconGapPercent : 35)
     readonly property var islandWidgetKeys: isMainIsland ? [] : root.extraIslandKeys(islandId)
-    readonly property bool isEmptyExtraIsland: !isMainIsland && islandWidgetKeys.length === 0 && !islandHasDock
+    readonly property bool isEmptyExtraIsland: !isMainIsland && islandWidgetKeys.length === 0 && !islandHasDock && !islandHasSearch
     readonly property bool dropTargetActive: !!root.barDragSource && root.barDragTargetPanel === barWindow && !root.barDragRemoveArmed
     readonly property var backingWindow: barStrip.Window.window
 
@@ -3128,6 +3147,7 @@ Item {
       function hideTooltip(target) { root.hideTooltip(target) }
       function clearTooltip() { root.clearTooltip() }
       function toggleAppGrid() { root.toggleAppGrid() }
+      function toggleSearchOverlay() { root.toggleSearchOverlay() }
       function openSettings(islandId) { root.openSettings(islandId !== undefined ? islandId : barWindow.islandId) }
       function registerClickTarget(target) { root.registerClickTarget(target) }
       function unregisterClickTarget(target) { root.unregisterClickTarget(target) }
@@ -3194,12 +3214,22 @@ Item {
     readonly property bool dragActive: (root.barDragSource !== null && root.sameWindow(root.barDragWindow, barWindow)) ||
       (root.barMoveActive && root.sameWindow(root.barMoveWindow, barWindow)) ||
       dockDragging
-    readonly property bool interactionBusy: dragActive || externalDragHover || barAppGrid.opened || root.activePopout !== null || barStripHover.hovered || (hoverSensorArmed && edgeHotzoneHover.hovered)
+    readonly property bool interactionBusy: dragActive || externalDragHover || barAppGrid.opened || barSearchOverlay.opened || root.activePopout !== null || barStripHover.hovered || (hoverSensorArmed && edgeHotzoneHover.hovered)
 
     Connections {
       target: barAppGrid
       function onOpenedChanged() {
         if (barAppGrid.opened && barWindow.islandHoverRevealMode && !root.barHidden) {
+          barWindow.setHoverState(true)
+        }
+        barWindow.syncAutoHideTimers()
+      }
+    }
+
+    Connections {
+      target: barSearchOverlay
+      function onOpenedChanged() {
+        if (barSearchOverlay.opened && barWindow.islandHoverRevealMode && !root.barHidden) {
           barWindow.setHoverState(true)
         }
         barWindow.syncAutoHideTimers()
@@ -3341,7 +3371,7 @@ Item {
       if (runOwnTimed) {
         var timedVisible = (barWindow.islandManualOverride === "shown" || !root.barHidden)
           && !barWindow.islandTimedHidden && !barWindow.islandPreviewHidden && barWindow.islandManualOverride !== "hidden"
-        var timedShouldRun = timedVisible && !barWindow.interactionBusy && !barAppGrid.opened && root.activePopout === null
+        var timedShouldRun = timedVisible && !barWindow.interactionBusy && !barAppGrid.opened && !barSearchOverlay.opened && root.activePopout === null
         if (!timedShouldRun) {
           islandTimedHideTimer.stop()
         } else if (!islandTimedHideTimer.running) {
@@ -3370,7 +3400,7 @@ Item {
       repeat: false
       onTriggered: {
         var ownTimed = barWindow.islandTimedToggleMode && (barWindow.islandIndependentTimed || barWindow.islandManualOverride === "shown")
-        if (!ownTimed || barWindow.barSurfaceHidden || barWindow.interactionBusy || barAppGrid.opened || root.activePopout !== null) return
+        if (!ownTimed || barWindow.barSurfaceHidden || barWindow.interactionBusy || barAppGrid.opened || barSearchOverlay.opened || root.activePopout !== null) return
         barWindow.islandTimedHidden = true
         barWindow.islandManualOverride = ""
         root.maybePersistBarOffAfterTimedHide()
@@ -4090,6 +4120,13 @@ Item {
         readonly property bool dockInCenterEnd: root.dockSection === "centerEnd"
         readonly property bool dockInRight: root.dockSection === "right"
 
+        readonly property bool searchActive: barWindow.islandHasSearch
+        readonly property real searchExtent: searchActive ? hSearch.alongExtent : 0
+        readonly property bool searchInLeft: searchActive && root.searchSection === "left"
+        readonly property bool searchInCenterBegin: searchActive && root.searchSection === "centerBegin"
+        readonly property bool searchInCenterEnd: searchActive && root.searchSection === "centerEnd"
+        readonly property bool searchInRight: searchActive && root.searchSection === "right"
+
         readonly property real leftWidgetsTotal: root.regionTotalExtent(barWindow, "left")
         readonly property real centerBeginWidgetsTotal: root.regionTotalExtent(barWindow, "centerBegin")
         readonly property real centerTotal: root.regionTotalExtent(barWindow, "center")
@@ -4103,24 +4140,31 @@ Item {
           || (dockInRight && rightWidgetsTotal > 0)
         ) ? Math.round(barWindow.pillSectionGap * 0.6) : 0
 
-        readonly property real leftTotal: leftWidgetsTotal + (dockInLeft ? dockExtent + dockAdjacentGap : 0)
-        readonly property real centerBeginTotal: centerBeginWidgetsTotal + (dockInCenterBegin ? dockExtent + dockAdjacentGap : 0)
-        readonly property real centerEndTotal: centerEndWidgetsTotal + (dockInCenterEnd ? dockExtent + dockAdjacentGap : 0)
-        readonly property real rightTotal: rightWidgetsTotal + (dockInRight ? dockExtent + dockAdjacentGap : 0)
+        readonly property real searchAdjacentGap: searchActive && (
+          (searchInLeft && (leftWidgetsTotal > 0 || (dockInLeft && hDock.hasApps)))
+          || (searchInCenterBegin && (centerBeginWidgetsTotal > 0 || centerTotal > 0 || centerEndWidgetsTotal > 0 || (dockInCenterBegin && hDock.hasApps)))
+          || (searchInCenterEnd && (centerBeginWidgetsTotal > 0 || centerTotal > 0 || centerEndWidgetsTotal > 0 || (dockInCenterEnd && hDock.hasApps)))
+          || (searchInRight && (rightWidgetsTotal > 0 || (dockInRight && hDock.hasApps)))
+        ) ? Math.round(barWindow.pillSectionGap * 0.6) : 0
+
+        readonly property real leftTotal: leftWidgetsTotal + (dockInLeft ? dockExtent + dockAdjacentGap : 0) + (searchInLeft ? searchExtent + searchAdjacentGap : 0)
+        readonly property real centerBeginTotal: centerBeginWidgetsTotal + (dockInCenterBegin ? dockExtent + dockAdjacentGap : 0) + (searchInCenterBegin ? searchExtent + searchAdjacentGap : 0)
+        readonly property real centerEndTotal: centerEndWidgetsTotal + (dockInCenterEnd ? dockExtent + dockAdjacentGap : 0) + (searchInCenterEnd ? searchExtent + searchAdjacentGap : 0)
+        readonly property real rightTotal: rightWidgetsTotal + (dockInRight ? dockExtent + dockAdjacentGap : 0) + (searchInRight ? searchExtent + searchAdjacentGap : 0)
 
         // Cap the dock's visible extent to the remaining bar budget so overflowing
         // apps scroll inside the dock instead of squeezing other bar widgets out.
         readonly property real dockBudgetLength: String(barWindow.islandCfg.lengthMode || "auto") === "fixed"
           ? Math.round(barWindow.maxPillLength * Math.max(0, Math.min(100, Number(barWindow.islandCfg.lengthPercent !== undefined ? barWindow.islandCfg.lengthPercent : 85))) / 100)
           : barWindow.maxPillLength
-        readonly property bool budgetHasLeft: leftWidgetsTotal > 0 || (dockInLeft && hDock.hasApps)
-        readonly property bool budgetHasCenter: centerBeginWidgetsTotal > 0 || centerTotal > 0 || centerEndWidgetsTotal > 0 || ((dockInCenterBegin || dockInCenterEnd) && hDock.hasApps)
-        readonly property bool budgetHasRight: rightWidgetsTotal > 0 || (dockInRight && hDock.hasApps)
+        readonly property bool budgetHasLeft: leftWidgetsTotal > 0 || (dockInLeft && hDock.hasApps) || searchInLeft
+        readonly property bool budgetHasCenter: centerBeginWidgetsTotal > 0 || centerTotal > 0 || centerEndWidgetsTotal > 0 || ((dockInCenterBegin || dockInCenterEnd) && hDock.hasApps) || searchInCenterBegin || searchInCenterEnd
+        readonly property bool budgetHasRight: rightWidgetsTotal > 0 || (dockInRight && hDock.hasApps) || searchInRight
         readonly property real budgetGap1: budgetHasLeft && (budgetHasCenter || budgetHasRight) ? barWindow.pillSectionGap : 0
         readonly property real budgetGap2: budgetHasCenter && budgetHasRight ? barWindow.pillSectionGap : 0
         readonly property real nonDockReserved: barWindow.pillEndPadding * 2
           + leftWidgetsTotal + centerBeginWidgetsTotal + centerTotal + centerEndWidgetsTotal
-          + rightWidgetsTotal + budgetGap1 + budgetGap2 + dockAdjacentGap
+          + rightWidgetsTotal + budgetGap1 + budgetGap2 + dockAdjacentGap + searchExtent + searchAdjacentGap
         readonly property real maxDockExtent: Math.max(hDock.minVisibleExtent, Math.floor(dockBudgetLength - nonDockReserved))
 
         readonly property bool hasLeft: leftTotal > 0
@@ -4195,6 +4239,22 @@ Item {
           )
           y: Math.round((parent.height - height) / 2)
         }
+
+        BarSearchPill {
+          id: hSearch
+          bar: barWindow.barContext
+          vertical: false
+          barSize: barWindow.thickness
+          searchEnabled: hBar.searchActive
+          overlayOpen: barSearchOverlay.opened
+          x: Math.round(
+            hBar.searchInLeft ? (barWindow.pillEndPadding + hBar.leftWidgetsTotal + (hBar.dockInLeft ? hBar.dockExtent + hBar.dockAdjacentGap : 0) + hBar.searchAdjacentGap)
+            : hBar.searchInCenterBegin ? (hBar.centerBoxTargetX - hBar.centerBeginWidgetsTotal - (hBar.dockInCenterBegin ? hBar.dockExtent + hBar.dockAdjacentGap : 0) - hBar.searchAdjacentGap - hSearch.alongExtent)
+            : hBar.searchInCenterEnd ? (hBar.centerBoxTargetX + hBar.centerTotal + hBar.centerEndWidgetsTotal + (hBar.dockInCenterEnd ? hBar.dockExtent + hBar.dockAdjacentGap : 0) + hBar.searchAdjacentGap)
+            : (parent.width - barWindow.pillEndPadding - hBar.rightWidgetsTotal - (hBar.dockInRight ? hBar.dockExtent + hBar.dockAdjacentGap : 0) - hBar.searchAdjacentGap - hSearch.alongExtent)
+          )
+          y: Math.round((parent.height - height) / 2)
+        }
       }
     }
 
@@ -4213,6 +4273,13 @@ Item {
         readonly property bool dockInCenterEnd: root.dockSection === "centerEnd"
         readonly property bool dockInRight: root.dockSection === "right"
 
+        readonly property bool searchActive: barWindow.islandHasSearch
+        readonly property real searchExtent: searchActive ? vSearch.alongExtent : 0
+        readonly property bool searchInLeft: searchActive && root.searchSection === "left"
+        readonly property bool searchInCenterBegin: searchActive && root.searchSection === "centerBegin"
+        readonly property bool searchInCenterEnd: searchActive && root.searchSection === "centerEnd"
+        readonly property bool searchInRight: searchActive && root.searchSection === "right"
+
         readonly property real leftWidgetsTotal: root.regionTotalExtent(barWindow, "left")
         readonly property real centerBeginWidgetsTotal: root.regionTotalExtent(barWindow, "centerBegin")
         readonly property real centerTotal: root.regionTotalExtent(barWindow, "center")
@@ -4226,19 +4293,26 @@ Item {
           || (dockInRight && rightWidgetsTotal > 0)
         ) ? Math.round(barWindow.pillSectionGap * 0.6) : 0
 
-        readonly property real leftTotal: leftWidgetsTotal + (dockInLeft ? dockExtent + dockAdjacentGap : 0)
-        readonly property real centerBeginTotal: centerBeginWidgetsTotal + (dockInCenterBegin ? dockExtent + dockAdjacentGap : 0)
-        readonly property real centerEndTotal: centerEndWidgetsTotal + (dockInCenterEnd ? dockExtent + dockAdjacentGap : 0)
-        readonly property real rightTotal: rightWidgetsTotal + (dockInRight ? dockExtent + dockAdjacentGap : 0)
+        readonly property real searchAdjacentGap: searchActive && (
+          (searchInLeft && (leftWidgetsTotal > 0 || (dockInLeft && vDock.hasApps)))
+          || (searchInCenterBegin && (centerBeginWidgetsTotal > 0 || centerTotal > 0 || centerEndWidgetsTotal > 0 || (dockInCenterBegin && vDock.hasApps)))
+          || (searchInCenterEnd && (centerBeginWidgetsTotal > 0 || centerTotal > 0 || centerEndWidgetsTotal > 0 || (dockInCenterEnd && vDock.hasApps)))
+          || (searchInRight && (rightWidgetsTotal > 0 || (dockInRight && vDock.hasApps)))
+        ) ? Math.round(barWindow.pillSectionGap * 0.6) : 0
 
-        readonly property bool budgetHasLeft: leftWidgetsTotal > 0 || (dockInLeft && vDock.hasApps)
-        readonly property bool budgetHasCenter: centerBeginWidgetsTotal > 0 || centerTotal > 0 || centerEndWidgetsTotal > 0 || ((dockInCenterBegin || dockInCenterEnd) && vDock.hasApps)
-        readonly property bool budgetHasRight: rightWidgetsTotal > 0 || (dockInRight && vDock.hasApps)
+        readonly property real leftTotal: leftWidgetsTotal + (dockInLeft ? dockExtent + dockAdjacentGap : 0) + (searchInLeft ? searchExtent + searchAdjacentGap : 0)
+        readonly property real centerBeginTotal: centerBeginWidgetsTotal + (dockInCenterBegin ? dockExtent + dockAdjacentGap : 0) + (searchInCenterBegin ? searchExtent + searchAdjacentGap : 0)
+        readonly property real centerEndTotal: centerEndWidgetsTotal + (dockInCenterEnd ? dockExtent + dockAdjacentGap : 0) + (searchInCenterEnd ? searchExtent + searchAdjacentGap : 0)
+        readonly property real rightTotal: rightWidgetsTotal + (dockInRight ? dockExtent + dockAdjacentGap : 0) + (searchInRight ? searchExtent + searchAdjacentGap : 0)
+
+        readonly property bool budgetHasLeft: leftWidgetsTotal > 0 || (dockInLeft && vDock.hasApps) || searchInLeft
+        readonly property bool budgetHasCenter: centerBeginWidgetsTotal > 0 || centerTotal > 0 || centerEndWidgetsTotal > 0 || ((dockInCenterBegin || dockInCenterEnd) && vDock.hasApps) || searchInCenterBegin || searchInCenterEnd
+        readonly property bool budgetHasRight: rightWidgetsTotal > 0 || (dockInRight && vDock.hasApps) || searchInRight
         readonly property real budgetGap1: budgetHasLeft && (budgetHasCenter || budgetHasRight) ? barWindow.pillSectionGap : 0
         readonly property real budgetGap2: budgetHasCenter && budgetHasRight ? barWindow.pillSectionGap : 0
         readonly property real nonDockReserved: barWindow.pillEndPadding * 2
           + leftWidgetsTotal + centerBeginWidgetsTotal + centerTotal + centerEndWidgetsTotal
-          + rightWidgetsTotal + budgetGap1 + budgetGap2 + dockAdjacentGap
+          + rightWidgetsTotal + budgetGap1 + budgetGap2 + dockAdjacentGap + searchExtent + searchAdjacentGap
 
         readonly property real fixedBudgetLength: Math.round(
           barWindow.maxPillLength * Math.max(0, Math.min(100, Number(barWindow.islandCfg.lengthPercent !== undefined ? barWindow.islandCfg.lengthPercent : 85))) / 100
@@ -4319,6 +4393,22 @@ Item {
             : (parent.height - barWindow.pillEndPadding - vBar.rightWidgetsTotal - vBar.dockAdjacentGap - vDock.alongExtent)
           )
         }
+
+        BarSearchPill {
+          id: vSearch
+          bar: barWindow.barContext
+          vertical: true
+          barSize: barWindow.thickness
+          searchEnabled: vBar.searchActive
+          overlayOpen: barSearchOverlay.opened
+          x: Math.round((parent.width - width) / 2)
+          y: Math.round(
+            vBar.searchInLeft ? (barWindow.pillEndPadding + vBar.leftWidgetsTotal + (vBar.dockInLeft ? vBar.dockExtent + vBar.dockAdjacentGap : 0) + vBar.searchAdjacentGap)
+            : vBar.searchInCenterBegin ? (vBar.centerBoxTargetY - vBar.centerBeginWidgetsTotal - (vBar.dockInCenterBegin ? vBar.dockExtent + vBar.dockAdjacentGap : 0) - vBar.searchAdjacentGap - vSearch.alongExtent)
+            : vBar.searchInCenterEnd ? (vBar.centerBoxTargetY + vBar.centerTotal + vBar.centerEndWidgetsTotal + (vBar.dockInCenterEnd ? vBar.dockExtent + vBar.dockAdjacentGap : 0) + vBar.searchAdjacentGap)
+            : (parent.height - barWindow.pillEndPadding - vBar.rightWidgetsTotal - (vBar.dockInRight ? vBar.dockExtent + vBar.dockAdjacentGap : 0) - vBar.searchAdjacentGap - vSearch.alongExtent)
+          )
+        }
       }
     }
 
@@ -4337,19 +4427,23 @@ Item {
         readonly property real widgetsTotal: root.regionTotalExtent(barWindow, islandRegion)
         readonly property real dockExtent: iDock.hasApps ? iDock.alongExtent : 0
         readonly property real dockGap: iDock.hasApps && widgetsTotal > 0 ? Math.round(barWindow.pillSectionGap * 0.6) : 0
+        readonly property bool searchActive: barWindow.islandHasSearch
+        readonly property real searchExtent: searchActive ? iSearch.alongExtent : 0
+        readonly property real searchGap: searchActive && (widgetsTotal > 0 || dockExtent > 0) ? Math.round(barWindow.pillSectionGap * 0.6) : 0
         readonly property real dockBudgetLength: String(barWindow.islandCfg.lengthMode || "auto") === "fixed"
           ? Math.round(barWindow.maxPillLength * Math.max(0, Math.min(100, Number(barWindow.islandCfg.lengthPercent !== undefined ? barWindow.islandCfg.lengthPercent : 40))) / 100)
           : barWindow.maxPillLength
         readonly property real maxDockExtent: Math.max(
           iDock.minVisibleExtent,
-          Math.floor(dockBudgetLength - barWindow.pillEndPadding * 2 - widgetsTotal - dockGap)
+          Math.floor(dockBudgetLength - barWindow.pillEndPadding * 2 - widgetsTotal - dockGap - searchExtent - searchGap)
         )
         readonly property real placeholderExtent: isVert
           ? Math.max(barWindow.thickness * 3.5, Style.space(130))
           : Math.max(barWindow.thickness * 3.5, placeholderText.implicitWidth + Style.space(28))
-        readonly property real contentExtent: (widgetsTotal <= 0 && dockExtent <= 0)
+        readonly property real combinedContent: widgetsTotal + dockGap + dockExtent + searchGap + searchExtent
+        readonly property real contentExtent: combinedContent <= 0
           ? placeholderExtent
-          : (barWindow.pillEndPadding * 2 + widgetsTotal + dockGap + dockExtent)
+          : (barWindow.pillEndPadding * 2 + combinedContent)
 
         WidgetPool { id: islandPool; window: barWindow }
 
@@ -4365,11 +4459,11 @@ Item {
           x: iBar.isVert
             ? Math.round((parent.width - width) / 2)
             : (barWindow.islandCenteredFixedMode
-              ? Math.round((parent.width - (iBar.widgetsTotal + iBar.dockGap + iBar.dockExtent)) / 2)
+              ? Math.round((parent.width - iBar.combinedContent) / 2)
               : barWindow.pillEndPadding)
           y: iBar.isVert
             ? (barWindow.islandCenteredFixedMode
-              ? Math.round((parent.height - (iBar.widgetsTotal + iBar.dockGap + iBar.dockExtent)) / 2)
+              ? Math.round((parent.height - iBar.combinedContent) / 2)
               : barWindow.pillEndPadding)
             : Math.round((parent.height - height) / 2)
         }
@@ -4390,6 +4484,21 @@ Item {
             : Math.round(islandModules.x + iBar.widgetsTotal + iBar.dockGap)
           y: iBar.isVert
             ? Math.round(islandModules.y + iBar.widgetsTotal + iBar.dockGap)
+            : Math.round((parent.height - height) / 2)
+        }
+
+        BarSearchPill {
+          id: iSearch
+          bar: barWindow.barContext
+          vertical: iBar.isVert
+          barSize: barWindow.thickness
+          searchEnabled: iBar.searchActive
+          overlayOpen: barSearchOverlay.opened
+          x: iBar.isVert
+            ? Math.round((parent.width - width) / 2)
+            : Math.round(islandModules.x + iBar.widgetsTotal + iBar.dockGap + iBar.dockExtent + iBar.searchGap)
+          y: iBar.isVert
+            ? Math.round(islandModules.y + iBar.widgetsTotal + iBar.dockGap + iBar.dockExtent + iBar.searchGap)
             : Math.round((parent.height - height) / 2)
         }
 

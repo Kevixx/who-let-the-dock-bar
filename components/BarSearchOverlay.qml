@@ -1,0 +1,692 @@
+import QtQuick
+import QtQuick.Layouts
+import Quickshell
+import Quickshell.Io
+import Quickshell.Wayland
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+import "../lib/AppSearch.js" as AppSearch
+import "../lib/DockLogic.js" as DockLogic
+import "../lib/SearchEngine.js" as SearchEngine
+
+// Alfred / Ulauncher-style multifunctional search overlay for Nav Bar:
+//   - Fuzzy app search & instant launch
+//   - Live safe math calculator (Enter copies result to clipboard)
+//   - Direct URL launch & default-browser web search using the browser's own
+//     configured default search engine
+Item {
+  id: root
+
+  property var bar: null
+  readonly property string omarchyPath: (bar && bar.omarchyPath) || Quickshell.env("OMARCHY_PATH") || "/usr/share/omarchy"
+  readonly property var primaryDock: bar && typeof bar.primaryDock === "function" ? bar.primaryDock() : null
+
+  DefaultBrowserProbe {
+    id: browserProbe
+    onBrowserSearchChanged: if (root.opened) root.rebuild()
+  }
+
+  property bool opened: false
+  property string queryText: ""
+  property int selectedIndex: 0
+  property var results: []
+  property var configuredHiddenEntryIds: ({})
+  property string copiedFeedback: ""
+
+  readonly property int maxVisibleRows: 7
+  readonly property int rowHeight: Math.max(Style.space(48), Math.round(Style.space(52)))
+  readonly property int inputHeight: Math.max(Style.space(52), Math.round(Style.space(56)))
+  readonly property int footerHeight: Math.max(Style.space(28), Math.round(Style.space(30)))
+  readonly property int borderWidth: Math.max(1, Style.space(2))
+  readonly property int cardWidth: Math.min(Math.max(Style.space(360), panel.width - Style.space(64)), Style.space(620))
+  readonly property int listHeight: Math.min(root.results.length, root.maxVisibleRows) * root.rowHeight
+  readonly property int cardHeight: root.inputHeight
+    + (root.results.length > 0 ? (Style.space(1) + root.listHeight + Style.space(8)) : Style.space(4))
+    + root.footerHeight
+    + root.borderWidth * 2
+
+  readonly property var leadItem: root.results.length > 0 ? root.results[0] : null
+  readonly property string leadGlyph: {
+    if (!leadItem) return "󰍉"
+    if (leadItem.kind === "terminal") return "󰆍"
+    if (leadItem.kind === "math") return "󰪚"
+    if (leadItem.kind === "url" || leadItem.kind === "web") return "󰖟"
+    return "󰍉"
+  }
+
+  Commons.Translations {
+    id: strings
+    directory: Qt.resolvedUrl("../i18n")
+  }
+
+  function loadConfiguredHides(rawText) {
+    const next = ({})
+    const lines = String(rawText || "").split(/\n/)
+    for (let i = 0; i < lines.length; i++) {
+      const id = DockLogic.normalizeId(lines[i])
+      if (id.length > 0) next[id] = true
+    }
+    root.configuredHiddenEntryIds = next
+    if (root.opened) root.rebuild()
+  }
+
+  function isHiddenEntry(entry) {
+    const id = DockLogic.normalizeId(entry && entry.id)
+    if (!id) return true
+    if (root.configuredHiddenEntryIds[id] === true) return true
+    const dock = root.primaryDock
+    if (dock && dock.desktopHiddenEntryIds && dock.desktopHiddenEntryIds[id] === true) return true
+    return false
+  }
+
+  function iconSourceFor(entry) {
+    if (!entry) return ""
+    const dock = root.primaryDock
+    const candidates = DockLogic.iconCandidates(entry.icon || "", entry.id || "")
+    if (dock && typeof dock.iconSourceForCandidates === "function") {
+      const _idx = dock.iconIndex
+      const _rev = dock.themeRevision
+      if (_idx !== undefined && _rev >= 0) return dock.iconSourceForCandidates(candidates)
+    }
+    for (let i = 0; i < candidates.length; i++) {
+      const value = String(candidates[i] || "")
+      if (!value) continue
+      if (value.indexOf("file://") === 0 || value.indexOf("image://") === 0) return value
+      if (value.charAt(0) === "/") return Util.fileUrl(value)
+      const themed = Quickshell.iconPath(value, true)
+      if (themed.length > 0) return themed
+    }
+    return Quickshell.iconPath("application-x-executable", true)
+  }
+
+  function launchApp(entry) {
+    if (!entry) return
+    const dock = root.primaryDock
+    if (dock && typeof dock.launchEntry === "function") {
+      dock.launchEntry(entry)
+      return
+    }
+    const id = String(entry.id || "")
+    if (!id) return
+    Util.execArgv(["uwsm-app", "--", "gtk-launch", "--", id + ".desktop"])
+  }
+
+  function openInBrowser(url) {
+    const target = String(url || "").trim()
+    if (!target || (target.indexOf("https://") !== 0 && target.indexOf("http://") !== 0)) return
+    Util.execArgv(["omarchy-launch-browser", target])
+  }
+
+  function launchWebAction(action) {
+    if (!action) return
+    if (action.launchMode === "cli-search") {
+      const term = String(action.title || action.query || "").trim()
+      if (!term) return
+      Util.execArgv(["omarchy-launch-browser", "--search", term])
+      return
+    }
+    root.openInBrowser(action.url)
+  }
+
+  function runInTerminal(command) {
+    const cmd = String(command || "").trim()
+    if (!cmd) {
+      Util.execArgv(["omarchy-launch-terminal"])
+      return
+    }
+    const userShell = Quickshell.env("SHELL") || "/bin/bash"
+    Util.execArgv([
+      "omarchy-launch-terminal",
+      "-e",
+      "/bin/sh",
+      "-c",
+      's="$1"; shift; printf "\\033[2m$ %s\\033[0m\\n" "$1"; "$s" -ic "$1"; printf "\\n"; exec "$s" -i',
+      "_",
+      userShell,
+      cmd
+    ])
+  }
+
+  function copyMathResult(rawText, formatted) {
+    const val = String(rawText || "")
+    if (!val) return
+    Util.execArgv(["wl-copy", "--", val])
+    root.copiedFeedback = strings.t("searchCopied").arg(String(formatted || val))
+    copiedCloseTimer.restart()
+  }
+
+  function rebuild() {
+    const values = DesktopEntries.applications.values || []
+    const ranked = AppSearch.sortedEntries(values, root.queryText, function(entry) { return root.isHiddenEntry(entry) })
+    const mappedApps = []
+    for (let i = 0; i < ranked.length && i < 8; i++) {
+      const e = ranked[i].entry
+      mappedApps.push({
+        id: String((e && e.id) || ""),
+        name: DockLogic.safePlainText(AppSearch.entryName(e), 96),
+        comment: DockLogic.safePlainText(String((e && (e.comment || e.genericName)) || ""), 120),
+        entry: e,
+        score: ranked[i].score
+      })
+    }
+    root.results = SearchEngine.buildResults(root.queryText, mappedApps, {
+      browserSearch: browserProbe.browserSearch,
+      maxApps: 6
+    })
+    root.selectedIndex = root.results.length > 0 ? Math.max(0, Math.min(root.selectedIndex, root.results.length - 1)) : 0
+    if (resultsList.count > 0) resultsList.positionViewAtIndex(root.selectedIndex, ListView.Contain)
+  }
+
+  function setQuery(text) {
+    copiedCloseTimer.stop()
+    root.copiedFeedback = ""
+    root.queryText = String(text || "")
+    root.selectedIndex = 0
+    root.rebuild()
+  }
+
+  function moveSelection(delta) {
+    if (root.results.length === 0) return
+    const next = (root.selectedIndex + delta + root.results.length) % root.results.length
+    root.selectedIndex = next
+    resultsList.positionViewAtIndex(next, ListView.Contain)
+  }
+
+  function activateItem(index) {
+    const item = root.results[index]
+    if (!item) return
+    if (item.kind === "math") {
+      root.copyMathResult(item.rawText, item.formatted)
+      return
+    }
+    if (item.kind === "app") {
+      root.close()
+      root.launchApp(item.entry)
+      return
+    }
+    if (item.kind === "terminal") {
+      root.close()
+      root.runInTerminal(item.command)
+      return
+    }
+    if (item.kind === "url") {
+      root.close()
+      root.openInBrowser(item.url)
+      return
+    }
+    if (item.kind === "web") {
+      root.close()
+      root.launchWebAction(item)
+    }
+  }
+
+  function runQueryInTerminalDirectly() {
+    const parsed = SearchEngine.parseTerminalCommand(root.queryText)
+    const cmd = parsed ? parsed.command : String(root.queryText || "").trim()
+    root.close()
+    root.runInTerminal(cmd)
+  }
+
+  function searchWebDirectly() {
+    const action = SearchEngine.buildBrowserSearchItem(root.queryText, browserProbe.browserSearch)
+    if (!action) return
+    root.close()
+    root.launchWebAction(action)
+  }
+
+  function open() {
+    if (root.bar && typeof root.bar.clearTooltip === "function") root.bar.clearTooltip()
+    if (root.bar && root.bar.activePopout) {
+      if ("close" in root.bar.activePopout) root.bar.activePopout.close()
+      root.bar.activePopout = null
+    }
+    copiedCloseTimer.stop()
+    root.copiedFeedback = ""
+    root.queryText = ""
+    root.selectedIndex = 0
+    browserProbe.refresh()
+    const dock = root.primaryDock
+    if (dock && typeof dock.refreshIcons === "function") dock.refreshIcons()
+    root.rebuild()
+    root.opened = true
+    Qt.callLater(function() {
+      if (root.opened) {
+        searchField.text = ""
+        searchField.forceActiveFocus()
+      }
+    })
+  }
+
+  function close() {
+    copiedCloseTimer.stop()
+    root.copiedFeedback = ""
+    root.opened = false
+  }
+
+  function toggle() {
+    if (root.opened) root.close()
+    else root.open()
+  }
+
+  Timer {
+    id: copiedCloseTimer
+    interval: 420
+    repeat: false
+    onTriggered: root.close()
+  }
+
+  FileView {
+    path: root.omarchyPath + "/default/omarchy/launcher.hides"
+    watchChanges: true
+    printErrors: false
+    onLoaded: root.loadConfiguredHides(text())
+    onFileChanged: reload()
+    onLoadFailed: root.loadConfiguredHides("")
+  }
+
+  Connections {
+    target: DesktopEntries.applications
+    function onValuesChanged() { if (root.opened) root.rebuild() }
+  }
+
+  OverlayWindow {
+    id: panel
+    shown: root.opened
+    WlrLayershell.namespace: "omarchy-keyboard-panel"
+    shownLayer: WlrLayer.Overlay
+    shownKeyboardFocus: WlrKeyboardFocus.Exclusive
+
+    Rectangle {
+      anchors.fill: parent
+      color: Commons.Color.menu.scrim
+      opacity: panel.contentRevealed && root.opened ? 0.55 : 0
+
+      Behavior on opacity {
+        NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+      }
+    }
+
+    MouseArea {
+      anchors.fill: parent
+      acceptedButtons: Qt.LeftButton | Qt.RightButton
+      onClicked: root.close()
+    }
+
+    BorderSurface {
+      id: card
+      width: root.cardWidth
+      height: root.cardHeight
+      x: Math.round((parent.width - width) / 2)
+      y: Math.round(Math.max(Style.space(56), parent.height * 0.16))
+      radius: Style.cornerRadius > 0 ? Style.cornerRadius : Style.space(10)
+      color: Commons.Color.menu.background
+      borderSpec: Border.surfaceSpec("menu", "border", Commons.Color.menu.border, root.borderWidth)
+
+      opacity: panel.contentRevealed && root.opened ? 1 : 0
+      scale: panel.contentRevealed && root.opened ? 1 : 0.97
+
+      Behavior on opacity {
+        NumberAnimation { duration: Style.duration(150); easing.type: Easing.OutCubic }
+      }
+      Behavior on scale {
+        NumberAnimation { duration: Style.duration(150); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+      }
+      Behavior on height {
+        enabled: root.opened && panel.contentRevealed
+        NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+      }
+
+      MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onClicked: searchField.forceActiveFocus()
+      }
+
+      Column {
+        anchors.fill: parent
+        anchors.margins: root.borderWidth
+
+        // --- Search Input Row ---
+        Item {
+          width: parent.width
+          height: root.inputHeight
+
+          RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: Style.space(16)
+            anchors.rightMargin: Style.space(14)
+            spacing: Style.space(12)
+
+            Text {
+              text: root.leadGlyph
+              textFormat: Text.PlainText
+              color: root.leadItem && (root.leadItem.kind === "math" || root.leadItem.kind === "terminal")
+                ? Commons.Color.accent
+                : Util.alpha(Commons.Color.popups.text, 0.72)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.heading
+              Layout.alignment: Qt.AlignVCenter
+            }
+
+            Item {
+              Layout.fillWidth: true
+              Layout.fillHeight: true
+
+              Text {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                visible: searchField.text.length === 0
+                text: strings.t("searchOverlayPlaceholder")
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: Util.alpha(Commons.Color.popups.text, 0.44)
+                font.family: Style.font.menuFamily
+                font.pixelSize: Style.font.subtitle
+              }
+
+              TextInput {
+                id: searchField
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                color: Commons.Color.popups.text
+                selectionColor: Util.alpha(Commons.Color.accent, 0.35)
+                selectedTextColor: Commons.Color.popups.text
+                font.family: Style.font.menuFamily
+                font.pixelSize: Style.font.subtitle
+                clip: true
+                focus: root.opened
+                onTextEdited: root.setQuery(text)
+
+                Keys.onPressed: function(event) {
+                  if (event.key === Qt.Key_Escape) {
+                    root.close()
+                    event.accepted = true
+                    return
+                  }
+                  if (event.key === Qt.Key_Down || (event.key === Qt.Key_J && (event.modifiers & Qt.ControlModifier)) || (event.key === Qt.Key_Tab && !(event.modifiers & Qt.ShiftModifier))) {
+                    root.moveSelection(1)
+                    event.accepted = true
+                    return
+                  }
+                  if (event.key === Qt.Key_Up || (event.key === Qt.Key_K && (event.modifiers & Qt.ControlModifier)) || event.key === Qt.Key_Backtab || (event.key === Qt.Key_Tab && (event.modifiers & Qt.ShiftModifier))) {
+                    root.moveSelection(-1)
+                    event.accepted = true
+                    return
+                  }
+                  if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                    if (event.modifiers & Qt.AltModifier) {
+                      root.runQueryInTerminalDirectly()
+                    } else if ((event.modifiers & Qt.ControlModifier) || (event.modifiers & Qt.ShiftModifier)) {
+                      root.searchWebDirectly()
+                    } else {
+                      root.activateItem(root.selectedIndex)
+                    }
+                    event.accepted = true
+                    return
+                  }
+                }
+              }
+            }
+
+            // Live math preview badge or copied confirmation pill.
+            Rectangle {
+              visible: root.copiedFeedback.length > 0 || (root.leadItem !== null && root.leadItem.kind === "math")
+              implicitWidth: badgeText.implicitWidth + Style.space(16)
+              implicitHeight: Style.space(26)
+              radius: Style.space(6)
+              color: Util.alpha(Commons.Color.accent, 0.18)
+              border.width: 1
+              border.color: Util.alpha(Commons.Color.accent, 0.45)
+              Layout.alignment: Qt.AlignVCenter
+
+              Text {
+                id: badgeText
+                anchors.centerIn: parent
+                text: root.copiedFeedback.length > 0
+                  ? root.copiedFeedback
+                  : (root.leadItem && root.leadItem.kind === "math" ? root.leadItem.title : "")
+                textFormat: Text.PlainText
+                color: Commons.Color.accent
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+                font.bold: true
+              }
+            }
+
+            // Clear button when query is non-empty.
+            Text {
+              visible: searchField.text.length > 0
+              text: "×"
+              textFormat: Text.PlainText
+              color: clearHover.hovered ? Commons.Color.popups.text : Util.alpha(Commons.Color.popups.text, 0.48)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.subtitle
+              Layout.alignment: Qt.AlignVCenter
+
+              HoverHandler { id: clearHover; cursorShape: Qt.PointingHandCursor }
+              MouseArea {
+                anchors.fill: parent
+                anchors.margins: -Style.space(4)
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                  searchField.text = ""
+                  root.setQuery("")
+                  searchField.forceActiveFocus()
+                }
+              }
+            }
+          }
+        }
+
+        // Divider between input and results.
+        Rectangle {
+          visible: root.results.length > 0
+          width: parent.width
+          height: 1
+          color: Util.alpha(Commons.Color.popups.text, 0.10)
+        }
+
+        // --- Results List ---
+        ListView {
+          id: resultsList
+          visible: root.results.length > 0
+          width: parent.width
+          height: root.listHeight + (root.results.length > 0 ? Style.space(8) : 0)
+          topMargin: Style.space(4)
+          bottomMargin: Style.space(4)
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          model: root.results
+
+          delegate: Item {
+            id: rowItem
+            required property var modelData
+            required property int index
+            readonly property bool isSelected: index === root.selectedIndex
+            readonly property bool isMath: modelData.kind === "math"
+            readonly property bool isTerminal: modelData.kind === "terminal"
+            readonly property bool isApp: modelData.kind === "app"
+            readonly property bool isUrl: modelData.kind === "url"
+            readonly property bool isWeb: modelData.kind === "web"
+
+            width: resultsList.width
+            height: root.rowHeight
+
+            Rectangle {
+              anchors.fill: parent
+              anchors.leftMargin: Style.space(8)
+              anchors.rightMargin: Style.space(8)
+              anchors.topMargin: Style.space(2)
+              anchors.bottomMargin: Style.space(2)
+              radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(8)) : Style.space(6)
+              color: rowItem.isSelected
+                ? Util.alpha(Commons.Color.accent, rowItem.isMath ? 0.22 : 0.16)
+                : (rowItem.isMath ? Util.alpha(Commons.Color.accent, 0.08) : "transparent")
+              border.width: rowItem.isSelected ? 1 : 0
+              border.color: Util.alpha(Commons.Color.accent, 0.42)
+
+              RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Style.space(12)
+                anchors.rightMargin: Style.space(12)
+                spacing: Style.space(12)
+
+                // Result icon: app icon for apps, glyph badge for math / web / URL.
+                Item {
+                  Layout.preferredWidth: Style.space(30)
+                  Layout.preferredHeight: Style.space(30)
+                  Layout.alignment: Qt.AlignVCenter
+
+                  Image {
+                    visible: rowItem.isApp
+                    anchors.centerIn: parent
+                    width: Style.space(28)
+                    height: Style.space(28)
+                    source: rowItem.isApp ? root.iconSourceFor(rowItem.modelData.entry) : ""
+                    sourceSize: Qt.size(width * 2, height * 2)
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    asynchronous: true
+                  }
+
+                  Rectangle {
+                    visible: !rowItem.isApp
+                    anchors.fill: parent
+                    radius: Style.space(7)
+                    color: (rowItem.isMath || rowItem.isTerminal)
+                      ? Util.alpha(Commons.Color.accent, 0.22)
+                      : Util.alpha(Commons.Color.popups.text, 0.10)
+
+                    Text {
+                      anchors.centerIn: parent
+                      text: rowItem.isMath ? "󰪚" : (rowItem.isTerminal ? "󰆍" : (rowItem.isUrl ? "󰖟" : "󰍉"))
+                      textFormat: Text.PlainText
+                      color: (rowItem.isMath || rowItem.isTerminal) ? Commons.Color.accent : Commons.Color.popups.text
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.body + Style.space(2)
+                    }
+                  }
+                }
+
+                // Title + subtitle column.
+                ColumnLayout {
+                  Layout.fillWidth: true
+                  Layout.alignment: Qt.AlignVCenter
+                  spacing: Style.space(1)
+
+                  Text {
+                    text: rowItem.isTerminal
+                      ? (rowItem.modelData.command && rowItem.modelData.command.length > 0
+                        ? strings.t("searchTerminalAction").arg(rowItem.modelData.command)
+                        : strings.t("searchTerminalOpen"))
+                      : (rowItem.isWeb
+                        ? (rowItem.modelData.engineName
+                          ? strings.t("searchWebAction").arg(rowItem.modelData.engineName).arg(rowItem.modelData.title)
+                          : strings.t("searchWebBrowserAction").arg(rowItem.modelData.browserName || browserProbe.browserName).arg(rowItem.modelData.title))
+                        : (rowItem.isUrl
+                          ? strings.t("searchOpenUrlAction").arg(rowItem.modelData.title)
+                          : rowItem.modelData.title))
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                    color: (rowItem.isMath || rowItem.isTerminal) && rowItem.isSelected
+                      ? Commons.Color.accent
+                      : Commons.Color.popups.text
+                    font.family: (rowItem.isMath || rowItem.isTerminal) ? Style.font.family : Style.font.menuFamily
+                    font.pixelSize: rowItem.isMath ? Style.font.subtitle : Style.font.body
+                    font.bold: rowItem.isMath || rowItem.isSelected
+                  }
+
+                  Text {
+                    readonly property string subText: rowItem.isTerminal
+                      ? (rowItem.modelData.command && rowItem.modelData.command.length > 0
+                        ? strings.t("searchTerminalSubtitle")
+                        : strings.t("searchTerminalOpenSubtitle"))
+                      : (rowItem.isWeb
+                        ? strings.t("searchUsesBrowserEngineShort").arg(browserProbe.summaryLabel)
+                        : String(rowItem.modelData.subtitle || ""))
+                    visible: subText.length > 0
+                    text: subText
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                    color: Util.alpha(Commons.Color.popups.text, 0.56)
+                    font.family: Style.font.menuFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+
+                // Right-side kind / action pill.
+                Rectangle {
+                  implicitWidth: kindLabel.implicitWidth + Style.space(12)
+                  implicitHeight: Style.space(20)
+                  radius: Style.space(4)
+                  color: rowItem.isSelected
+                    ? Util.alpha(Commons.Color.accent, 0.22)
+                    : Util.alpha(Commons.Color.popups.text, 0.08)
+                  Layout.alignment: Qt.AlignVCenter
+
+                  Text {
+                    id: kindLabel
+                    anchors.centerIn: parent
+                    text: rowItem.isMath
+                      ? (rowItem.isSelected ? strings.t("searchBadgeCopy") : strings.t("searchBadgeMath"))
+                      : (rowItem.isTerminal
+                        ? (rowItem.isSelected ? strings.t("searchBadgeRun") : strings.t("searchBadgeTerminal"))
+                        : (rowItem.isApp
+                          ? strings.t("searchBadgeApp")
+                          : (rowItem.isUrl ? strings.t("searchBadgeUrl") : strings.t("searchBadgeWeb"))))
+                    textFormat: Text.PlainText
+                    color: rowItem.isSelected ? Commons.Color.accent : Util.alpha(Commons.Color.popups.text, 0.65)
+                    font.family: Style.font.family
+                    font.pixelSize: Style.font.caption - 1
+                    font.bold: rowItem.isSelected
+                  }
+                }
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onPositionChanged: {
+                  if (root.selectedIndex !== rowItem.index) root.selectedIndex = rowItem.index
+                }
+                onClicked: root.activateItem(rowItem.index)
+              }
+            }
+          }
+        }
+
+        // --- Footer Keyboard Legend ---
+        Rectangle {
+          width: parent.width
+          height: 1
+          color: Util.alpha(Commons.Color.popups.text, 0.08)
+        }
+
+        Item {
+          width: parent.width
+          height: root.footerHeight
+
+          Text {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: Style.space(14)
+            anchors.rightMargin: Style.space(14)
+            anchors.verticalCenter: parent.verticalCenter
+            text: strings.t("searchFooterHint").arg(browserProbe.summaryLabel)
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: Util.alpha(Commons.Color.popups.text, 0.46)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption - 1
+          }
+        }
+      }
+    }
+  }
+}
