@@ -214,10 +214,9 @@ Item {
   readonly property string resolvedBackgroundImagePath: ConfigStore.resolveImageFilePath(root.activeCfg.backgroundImage, root.home)
   readonly property url backgroundImageUrl: resolvedBackgroundImagePath !== "" ? ConfigStore.toFileUrl(resolvedBackgroundImagePath) : ""
   readonly property bool hasBackgroundImage: resolvedBackgroundImagePath !== ""
-  readonly property string activeBarLook: ConfigStore.resolveBarLook(root.activeCfg, shellBarBackground === "none", shellBarBackground === "glassy")
   readonly property real autoBackgroundOpacity: hasCustomBackgroundColor
     ? 100.0
-    : (activeBarLook === "opaque" ? 100.0 : (activeBarLook === "glassy" ? 35.0 : 0.0))
+    : (shellBarBackground === "opaque" ? 100.0 : (shellBarBackground === "glassy" ? 35.0 : 0.0))
   readonly property real effectiveBackgroundOpacity: root.activeCfg.backgroundOpacity >= 0 ? root.activeCfg.backgroundOpacity : root.autoBackgroundOpacity
   readonly property color effectivePreviewBaseColor: hasCustomBackgroundColor ? customBackgroundHex : Commons.Color.bar.background
   readonly property color effectivePreviewColor: effectiveBackgroundOpacity <= 0
@@ -2515,34 +2514,6 @@ Item {
             // === 3. Bar Colors & Background ===
             ScopedSectionHeader {
               text: strings.t("section.background")
-            }
-
-            ColumnLayout {
-              Layout.fillWidth: true
-              spacing: Style.space(6)
-
-              PlainText { text: strings.t("barLook") }
-
-              ButtonGroup {
-                value: root.editingAll
-                  ? (root.cfg.barLook || "inherit")
-                  : ((root.activeCfg.overriddenKeys && root.activeCfg.overriddenKeys.barLook) ? root.activeCfg.barLook : "inherit")
-                foreground: Commons.Color.popups.text
-                accent: Commons.Color.accent
-                options: [
-                  { value: "inherit", label: root.editingAll ? strings.t("barLook.shell") : strings.t("barLook.inherit") },
-                  { value: "none", label: strings.t("barLook.none") },
-                  { value: "glassy", label: strings.t("barLook.glassy") },
-                  { value: "opaque", label: strings.t("barLook.opaque") }
-                ]
-                onChanged: function(val) {
-                  if (!root.editingAll && val === "inherit") {
-                    root.patchActiveStyle({ barLook: null })
-                  } else {
-                    root.patchActiveStyle({ barLook: val })
-                  }
-                }
-              }
             }
 
             ColorPickerField {

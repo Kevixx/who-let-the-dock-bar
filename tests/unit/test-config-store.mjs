@@ -1040,31 +1040,28 @@ test("islands: global inheritance, sparse per-island style overrides, reset & co
   assert.equal(reset2.backgroundColor, "#1E1E2E");
   assert.equal(reset2.borderStyle, "solid");
 
-  // Per-island autoHideDelay & barLook (clear/glassy/opaque) override independently & reset with null.
-  let lookCfg = ConfigStore.normalize({ autoHideDelay: 2.0, barLook: "inherit" });
+  // Per-island autoHideDelay overrides independently & resets with null; pill alpha follows Omarchy's native bar background.
+  let lookCfg = ConfigStore.normalize({ autoHideDelay: 2.0 });
   lookCfg = ConfigStore.createIsland(lookCfg, "top").cfg;
-  lookCfg = ConfigStore.patchIslandStyle(lookCfg, "island-2", { autoHideDelay: 0.75, barLook: "glassy" });
+  lookCfg = ConfigStore.patchIslandStyle(lookCfg, "island-2", { autoHideDelay: 0.75 });
   const lookMain = ConfigStore.resolveIslandConfig(lookCfg, "main", "top");
   const lookIsl2 = ConfigStore.resolveIslandConfig(lookCfg, "island-2", "top");
   assert.equal(lookMain.autoHideDelay, 2.0);
   assert.equal(lookIsl2.autoHideDelay, 0.75);
   assert.equal(lookIsl2.overriddenKeys.autoHideDelay, true);
-  assert.equal(ConfigStore.resolveBarLook(lookMain, true, false), "none");
-  assert.equal(ConfigStore.resolveBarLook(lookIsl2, true, false), "glassy");
   assert.equal(ConfigStore.resolvePillBackgroundAlpha(lookMain, true, false, 1.0), 0);
-  assert.equal(ConfigStore.resolvePillBackgroundAlpha(lookIsl2, true, false, 1.0), 0.35);
-  assert.equal(ConfigStore.nextBarLook(lookIsl2, true, false), "opaque");
+  assert.equal(ConfigStore.resolvePillBackgroundAlpha(lookMain, false, true, 1.0), 0.35);
+  assert.equal(ConfigStore.resolvePillBackgroundAlpha(lookMain, false, false, 1.0), 1.0);
 
   // Global visibilityMode accepts "always" and propagates cleanly to synced islands.
   const alwaysGlobal = ConfigStore.createIsland(ConfigStore.normalize({ visibilityMode: "always" }), "top").cfg;
   assert.equal(alwaysGlobal.visibilityMode, "always");
   assert.equal(ConfigStore.resolveIslandConfig(alwaysGlobal, "island-2", "top").effectiveVisibilityMode, "always");
 
-  // Clearing per-island autoHideDelay and barLook with null reverts to global inheritance.
-  lookCfg = ConfigStore.patchIslandStyle(lookCfg, "island-2", { autoHideDelay: null, barLook: null });
+  // Clearing per-island autoHideDelay with null reverts to global inheritance.
+  lookCfg = ConfigStore.patchIslandStyle(lookCfg, "island-2", { autoHideDelay: null });
   const clearedIsl2 = ConfigStore.resolveIslandConfig(lookCfg, "island-2", "top");
   assert.equal(clearedIsl2.autoHideDelay, 2.0);
-  assert.equal(clearedIsl2.barLook, "inherit");
   assert.equal(clearedIsl2.overrideCount, 0);
 });
 

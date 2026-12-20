@@ -113,7 +113,6 @@ Item {
     next = ConfigStore.patchIslandStyle(next, "island-2", {
       heightPercent: 5.0,
       autoHideDelay: 0.75,
-      barLook: "glassy",
       backgroundColor: "#313244",
       borderStyle: "glow",
       borderColor: "#A6E3A1",
@@ -134,11 +133,6 @@ Item {
     }
     if (harness.mainResolved.autoHideDelay !== 2.0 || harness.isl2Resolved.autoHideDelay !== 0.75) {
       fail("expected independent autoHideDelay 2.0 vs 0.75, got " + harness.mainResolved.autoHideDelay + " vs " + harness.isl2Resolved.autoHideDelay)
-      return
-    }
-    if (ConfigStore.resolveBarLook(harness.mainResolved, true, false) !== "none"
-        || ConfigStore.resolveBarLook(harness.isl2Resolved, true, false) !== "glassy") {
-      fail("expected independent barLook none vs glassy")
       return
     }
 

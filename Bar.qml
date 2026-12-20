@@ -1771,17 +1771,6 @@ Item {
     Util.execDetached("omarchy-bar background cycle")
   }
 
-  function cycleBackgroundFor(panel) {
-    if (panel && (!panel.isMainIsland || String(panel.islandCfg.barLook || "inherit") !== "inherit")) {
-      var nextLook = ConfigStore.nextBarLook(panel.islandCfg, root.transparent, root.glassy)
-      var nextCfg = ConfigStore.patchIslandStyle(root.dockBarConfig, panel.islandId, { barLook: nextLook })
-      root.dockBarConfig = nextCfg
-      dockBarConfigFile.setText(ConfigStore.serialize(nextCfg))
-      return
-    }
-    cycleBackground()
-  }
-
   function moduleDropAtScene(scenePoint, sourceSlot) {
     var sourceWindow = root.slotWindow(sourceSlot) || root.barDragWindow
     var screenPoint = windowScreenPoint(scenePoint, sourceWindow)
@@ -5328,7 +5317,7 @@ Item {
         return
       }
       if (mouse.button === Qt.LeftButton) {
-        root.cycleBackgroundFor(panel)
+        root.cycleBackground()
         mouse.accepted = true
       }
     }
