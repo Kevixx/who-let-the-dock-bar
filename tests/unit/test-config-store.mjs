@@ -916,3 +916,403 @@ test("resolveTooltipAnchor aligns smaller centered tray icons to the bar strip e
   });
   assert.equal(topNearBottom.y, 900); // 940 - 34 - 6
 });
+
+test("islands: defaults, creation, non-overlapping placement, update, deletion & MAX_ISLANDS cap", () => {
+  // Legacy v2 config with no island keys normalizes cleanly to zero extra islands.
+  const base = ConfigStore.normalize({ version: 2, heightPercent: 3.5, barAlignment: "center" });
+  assert.deepEqual(base.islands, []);
+  assert.equal(base.mainName, "Main");
+  assert.equal(base.mainVisibilityOverride, "inherit");
+  assert.deepEqual(base.mainStyle, {});
+  assert.equal(base.dockIslandId, "main");
+
+  // Creating Island 2 on a top-center main bar picks a non-overlapping edge/alignment slot.
+  const r2 = ConfigStore.createIsland(base, "top");
+  assert.ok(r2.island);
+  assert.equal(r2.island.id, "island-2");
+  assert.equal(r2.island.name, "Island 2");
+  assert.equal(r2.island.position, "top");
+  assert.equal(r2.island.barAlignment, "end");
+  assert.equal(r2.island.visibilityOverride, "inherit");
+  assert.deepEqual(r2.island.widgets, []);
+  assert.deepEqual(r2.island.style, {});
+
+  // Creating Island 3 avoids Main (top:center) and Island 2 (top:end).
+  const r3 = ConfigStore.createIsland(r2.cfg, "top");
+  assert.equal(r3.island.id, "island-3");
+  assert.equal(r3.island.position, "top");
+  assert.equal(r3.island.barAlignment, "start");
+
+  // Updating Island 2 moves it independently to vertical right edge with independent hover visibility.
+  const moved = ConfigStore.updateIsland(r3.cfg, "island-2", {
+    name: "Media Dock",
+    position: "right",
+    barAlignment: "center",
+    offsetRightPercent: 1.5,
+    visibilityOverride: "hover"
+  });
+  const isl2 = ConfigStore.findIsland(moved, "island-2");
+  assert.equal(isl2.name, "Media Dock");
+  assert.equal(isl2.position, "right");
+  assert.equal(isl2.offsetRightPercent, 1.5);
+  assert.equal(isl2.visibilityOverride, "hover");
+
+  // Assign dock to Island 2, then delete Island 2 -> dock safely returns to "main".
+  const withDock = ConfigStore.assignDockToIsland(moved, "island-2");
+  assert.equal(withDock.dockIslandId, "island-2");
+  const afterDelete = ConfigStore.deleteIsland(withDock, "island-2");
+  assert.equal(ConfigStore.findIsland(afterDelete, "island-2"), null);
+  assert.equal(afterDelete.islands.length, 1);
+  assert.equal(afterDelete.dockIslandId, "main");
+
+  // Deleting "main" is a no-op.
+  assert.equal(ConfigStore.deleteIsland(afterDelete, "main").islands.length, 1);
+
+  // Enforces MAX_ISLANDS cap.
+  let capped = base;
+  for (let i = 0; i < ConfigStore.MAX_ISLANDS + 3; i++) {
+    capped = ConfigStore.createIsland(capped, "top").cfg;
+  }
+  assert.equal(capped.islands.length, ConfigStore.MAX_ISLANDS);
+  const blocked = ConfigStore.createIsland(capped, "top");
+  assert.equal(blocked.island, null);
+});
+
+test("islands: global inheritance, sparse per-island style overrides, reset & copy", () => {
+  let cfg = ConfigStore.normalize({
+    heightPercent: 3.2,
+    backgroundColor: "#1E1E2E",
+    borderStyle: "solid",
+    borderColor: "#89B4FA",
+    visibilityMode: "timed"
+  });
+  cfg = ConfigStore.createIsland(cfg, "top").cfg;
+  cfg = ConfigStore.createIsland(cfg, "top").cfg;
+
+  // Before overrides, Island 2 inherits all global styles and visibility.
+  const inherited = ConfigStore.resolveIslandConfig(cfg, "island-2", "top");
+  assert.equal(inherited.heightPercent, 3.2);
+  assert.equal(inherited.backgroundColor, "#1E1E2E");
+  assert.equal(inherited.borderStyle, "solid");
+  assert.equal(inherited.effectiveVisibilityMode, "timed");
+  assert.equal(inherited.overrideCount, 0);
+
+  // Patching Island 2's style leaves global defaults & Main untouched.
+  cfg = ConfigStore.patchIslandStyle(cfg, "island-2", {
+    backgroundColor: "#313244",
+    iconColor: "#A6E3A1",
+    borderStyle: "glow",
+    cornerTopLeft: "out"
+  });
+  cfg = ConfigStore.updateIsland(cfg, "island-2", { visibilityOverride: "always" });
+
+  const resolved2 = ConfigStore.resolveIslandConfig(cfg, "island-2", "top");
+  const resolvedMain = ConfigStore.resolveIslandConfig(cfg, "main", "top");
+  assert.equal(resolved2.backgroundColor, "#313244");
+  assert.equal(resolved2.iconColor, "#A6E3A1");
+  assert.equal(resolved2.borderStyle, "glow");
+  assert.equal(resolved2.cornerTopLeft, "out");
+  assert.equal(resolved2.effectiveVisibilityMode, "always");
+  assert.equal(resolved2.overrideCount, 4);
+  assert.equal(resolvedMain.backgroundColor, "#1E1E2E");
+  assert.equal(resolvedMain.borderStyle, "solid");
+  assert.equal(resolvedMain.overrideCount, 0);
+
+  // Updating global defaults updates non-overridden properties on Island 2, keeping overrides intact.
+  cfg = ConfigStore.withPatch(cfg, { heightPercent: 4.5, borderColor: "#F38BA8" });
+  const afterGlobal = ConfigStore.resolveIslandConfig(cfg, "island-2", "top");
+  assert.equal(afterGlobal.heightPercent, 4.5);
+  assert.equal(afterGlobal.borderColor, "#F38BA8");
+  assert.equal(afterGlobal.backgroundColor, "#313244"); // override preserved!
+
+  // Copy style from Island 2 -> Island 3.
+  cfg = ConfigStore.copyIslandStyle(cfg, "island-2", "island-3", "top");
+  const resolved3 = ConfigStore.resolveIslandConfig(cfg, "island-3", "top");
+  assert.equal(resolved3.backgroundColor, "#313244");
+  assert.equal(resolved3.iconColor, "#A6E3A1");
+  assert.equal(resolved3.borderStyle, "glow");
+  assert.equal(resolved3.overrideCount, 4);
+
+  // Reset Island 2 style returns it cleanly to global inheritance.
+  cfg = ConfigStore.resetIslandStyle(cfg, "island-2");
+  const reset2 = ConfigStore.resolveIslandConfig(cfg, "island-2", "top");
+  assert.equal(reset2.overrideCount, 0);
+  assert.equal(reset2.backgroundColor, "#1E1E2E");
+  assert.equal(reset2.borderStyle, "solid");
+
+  // Per-island autoHideDelay & barLook (clear/glassy/opaque) override independently & reset with null.
+  let lookCfg = ConfigStore.normalize({ autoHideDelay: 2.0, barLook: "inherit" });
+  lookCfg = ConfigStore.createIsland(lookCfg, "top").cfg;
+  lookCfg = ConfigStore.patchIslandStyle(lookCfg, "island-2", { autoHideDelay: 0.75, barLook: "glassy" });
+  const lookMain = ConfigStore.resolveIslandConfig(lookCfg, "main", "top");
+  const lookIsl2 = ConfigStore.resolveIslandConfig(lookCfg, "island-2", "top");
+  assert.equal(lookMain.autoHideDelay, 2.0);
+  assert.equal(lookIsl2.autoHideDelay, 0.75);
+  assert.equal(lookIsl2.overriddenKeys.autoHideDelay, true);
+  assert.equal(ConfigStore.resolveBarLook(lookMain, true, false), "none");
+  assert.equal(ConfigStore.resolveBarLook(lookIsl2, true, false), "glassy");
+  assert.equal(ConfigStore.resolvePillBackgroundAlpha(lookMain, true, false, 1.0), 0);
+  assert.equal(ConfigStore.resolvePillBackgroundAlpha(lookIsl2, true, false, 1.0), 0.35);
+  assert.equal(ConfigStore.nextBarLook(lookIsl2, true, false), "opaque");
+
+  // Global visibilityMode accepts "always" and propagates cleanly to synced islands.
+  const alwaysGlobal = ConfigStore.createIsland(ConfigStore.normalize({ visibilityMode: "always" }), "top").cfg;
+  assert.equal(alwaysGlobal.visibilityMode, "always");
+  assert.equal(ConfigStore.resolveIslandConfig(alwaysGlobal, "island-2", "top").effectiveVisibilityMode, "always");
+
+  // Clearing per-island autoHideDelay and barLook with null reverts to global inheritance.
+  lookCfg = ConfigStore.patchIslandStyle(lookCfg, "island-2", { autoHideDelay: null, barLook: null });
+  const clearedIsl2 = ConfigStore.resolveIslandConfig(lookCfg, "island-2", "top");
+  assert.equal(clearedIsl2.autoHideDelay, 2.0);
+  assert.equal(clearedIsl2.barLook, "inherit");
+  assert.equal(clearedIsl2.overrideCount, 0);
+});
+
+test("islands: All Islands edits apply to every island including previously customized ones", () => {
+  let cfg = ConfigStore.normalize({
+    backgroundColor: "#1E1E2E",
+    backgroundOpacity: 100,
+    iconColor: "#FFFFFF",
+    cornerRadiusPercent: 30,
+    cornerTopLeft: "in",
+    offsetTopPercent: 0,
+    offsetLeftPercent: 0,
+    barAlignment: "center",
+    visibilityMode: "manual"
+  });
+  cfg = ConfigStore.createIsland(cfg, "top").cfg;
+  cfg = ConfigStore.createIsland(cfg, "top").cfg;
+
+  // Customize Main, Island 2, and Island 3 individually first.
+  cfg = ConfigStore.patchIslandStyle(cfg, "main", {
+    backgroundOpacity: 50,
+    cornerTopLeft: "out"
+  });
+  cfg = ConfigStore.updateIsland(cfg, "main", { visibilityOverride: "always" });
+  cfg = ConfigStore.patchIslandStyle(cfg, "island-2", {
+    backgroundColor: "#313244",
+    backgroundOpacity: 80,
+    iconColor: "#A6E3A1",
+    cornerTopLeftRadiusPercent: 100
+  });
+  cfg = ConfigStore.updateIsland(cfg, "island-2", {
+    position: "right",
+    offsetTopPercent: 20,
+    offsetLeftPercent: 5,
+    barAlignment: "start",
+    visibilityOverride: "hover"
+  });
+  cfg = ConfigStore.patchIslandStyle(cfg, "island-3", {
+    backgroundColor: "#45475A",
+    cornerTopLeft: "straight"
+  });
+  cfg = ConfigStore.updateIsland(cfg, "island-3", {
+    position: "left",
+    offsetTopPercent: 18,
+    offsetLeftPercent: 3,
+    visibilityOverride: "timed"
+  });
+
+  // 1. Style edits under "all" apply to Main + Island 2 + Island 3 even on previously
+  //    overridden keys, while preserving untouched custom overrides on each island.
+  cfg = ConfigStore.patchIslandStyle(cfg, "all", {
+    backgroundColor: "#89B4FA",
+    backgroundOpacity: 65
+  });
+  const m1 = ConfigStore.resolveIslandConfig(cfg, "main", "top");
+  const i2 = ConfigStore.resolveIslandConfig(cfg, "island-2", "top");
+  const i3 = ConfigStore.resolveIslandConfig(cfg, "island-3", "top");
+  assert.equal(m1.backgroundColor, "#89B4FA");
+  assert.equal(m1.backgroundOpacity, 65);
+  assert.equal(m1.cornerTopLeft, "out"); // untouched Main override preserved!
+  assert.equal(i2.backgroundColor, "#89B4FA");
+  assert.equal(i2.backgroundOpacity, 65);
+  assert.equal(i2.iconColor, "#A6E3A1"); // untouched Island 2 override preserved!
+  assert.equal(i2.cornerTopLeftRadiusPercent, 100); // untouched override preserved!
+  assert.equal(i3.backgroundColor, "#89B4FA");
+  assert.equal(i3.backgroundOpacity, 65);
+  assert.equal(i3.cornerTopLeft, "straight"); // untouched Island 3 override preserved!
+  assert.equal(cfg.mainStyle.backgroundOpacity, undefined);
+  assert.equal(ConfigStore.findIsland(cfg, "island-2").style.backgroundColor, undefined);
+
+  // 2. Placement edits under "all" update Main + every island for patched keys only.
+  cfg = ConfigStore.updateIsland(cfg, "all", { offsetTopPercent: 4, barAlignment: "end", position: "bottom" });
+  assert.equal(cfg.offsetTopPercent, 4);
+  assert.equal(cfg.barAlignment, "end");
+  assert.equal(ConfigStore.findIsland(cfg, "island-2").offsetTopPercent, 4);
+  assert.equal(ConfigStore.findIsland(cfg, "island-2").offsetLeftPercent, 5); // untouched!
+  assert.equal(ConfigStore.findIsland(cfg, "island-2").barAlignment, "end");
+  assert.equal(ConfigStore.findIsland(cfg, "island-2").position, "bottom");
+  assert.equal(ConfigStore.findIsland(cfg, "island-3").offsetTopPercent, 4);
+  assert.equal(ConfigStore.findIsland(cfg, "island-3").offsetLeftPercent, 3); // untouched!
+  assert.equal(ConfigStore.findIsland(cfg, "island-3").position, "bottom");
+
+  // 3. Visibility mode under "all" switches every island and resets per-island visibility overrides.
+  cfg = ConfigStore.updateIsland(cfg, "all", { visibilityMode: "hover" });
+  assert.equal(cfg.visibilityMode, "hover");
+  assert.equal(cfg.mainVisibilityOverride, "inherit");
+  assert.equal(ConfigStore.findIsland(cfg, "island-2").visibilityOverride, "inherit");
+  assert.equal(ConfigStore.findIsland(cfg, "island-3").visibilityOverride, "inherit");
+  assert.equal(ConfigStore.resolveIslandConfig(cfg, "main", "bottom").effectiveVisibilityMode, "hover");
+  assert.equal(ConfigStore.resolveIslandConfig(cfg, "island-2", "bottom").effectiveVisibilityMode, "hover");
+  assert.equal(ConfigStore.resolveIslandConfig(cfg, "island-3", "bottom").effectiveVisibilityMode, "hover");
+});
+
+test("islands: stable widget IDs, exclusive widget ownership & cross-island assignment", () => {
+  // Raw shell.json layout vs BarModel.layoutWidgets runtime keys produce identical stableIds.
+  const rawLayout = {
+    left: [{ id: "omarchy.workspaces" }],
+    centerBegin: [],
+    center: [{ id: "omarchy.clock" }],
+    centerEnd: [],
+    right: [{ id: "custom.note" }, { id: "custom.note" }, { id: "omarchy.battery" }],
+    tray: [{ id: "omarchy.updates" }]
+  };
+  const listed = ConfigStore.listLayoutWidgets(rawLayout);
+  assert.deepEqual(
+    listed.map((w) => w.stableId),
+    ["omarchy.workspaces", "omarchy.clock", "custom.note", "custom.note@2", "omarchy.battery", "omarchy.updates"]
+  );
+
+  // Runtime keys (e.g. after restart with arbitrary #serial numbers) map cleanly back to stableIds!
+  const runtimeSections = {
+    left: ["omarchy.workspaces#10"],
+    centerBegin: [],
+    center: ["omarchy.clock#11"],
+    centerEnd: [],
+    right: ["custom.note#12", "custom.note#13", "omarchy.battery#14"],
+    tray: ["omarchy.updates#15"]
+  };
+  const runtimeEntries = {
+    "omarchy.workspaces#10": { id: "omarchy.workspaces" },
+    "omarchy.clock#11": { id: "omarchy.clock" },
+    "custom.note#12": { id: "custom.note" },
+    "custom.note#13": { id: "custom.note" },
+    "omarchy.battery#14": { id: "omarchy.battery" },
+    "omarchy.updates#15": { id: "omarchy.updates" }
+  };
+  const stableMap = ConfigStore.buildStableWidgetMap(runtimeSections, runtimeEntries);
+  assert.equal(stableMap.byKey["omarchy.clock#11"], "omarchy.clock");
+  assert.equal(stableMap.byKey["custom.note#13"], "custom.note@2");
+  assert.equal(stableMap.byStable["custom.note@2"], "custom.note#13");
+
+  // Assign clock + second custom note to Island 2, battery to Island 3.
+  let cfg = ConfigStore.createIsland(ConfigStore.defaults(), "top").cfg;
+  cfg = ConfigStore.createIsland(cfg, "top").cfg;
+  cfg = ConfigStore.assignWidgetToIsland(cfg, "omarchy.clock", "island-2");
+  cfg = ConfigStore.assignWidgetToIsland(cfg, "custom.note@2", "island-2");
+  cfg = ConfigStore.assignWidgetToIsland(cfg, "omarchy.battery", "island-3");
+
+  // Main excludes widgets assigned to extra islands; extra islands resolve live runtime keys.
+  const mainFiltered = ConfigStore.filterSectionsForMain(runtimeSections, cfg, stableMap);
+  assert.deepEqual(mainFiltered.left, ["omarchy.workspaces#10"]);
+  assert.deepEqual(mainFiltered.center, []);
+  assert.deepEqual(mainFiltered.right, ["custom.note#12"]);
+  assert.deepEqual(ConfigStore.islandWidgetKeys(cfg, "island-2", runtimeEntries, stableMap), ["omarchy.clock#11", "custom.note#13"]);
+  assert.deepEqual(ConfigStore.islandWidgetKeys(cfg, "island-3", runtimeEntries, stableMap), ["omarchy.battery#14"]);
+
+  // Re-assigning clock from Island 2 -> Island 3 at index 0 removes it from Island 2 automatically!
+  cfg = ConfigStore.assignWidgetToIsland(cfg, "omarchy.clock", "island-3", 0);
+  assert.deepEqual(ConfigStore.islandWidgetKeys(cfg, "island-2", runtimeEntries, stableMap), ["custom.note#13"]);
+  assert.deepEqual(ConfigStore.islandWidgetKeys(cfg, "island-3", runtimeEntries, stableMap), ["omarchy.clock#11", "omarchy.battery#14"]);
+  assert.equal(ConfigStore.ownerIslandOfWidget(cfg, "omarchy.clock#11", stableMap), "island-3");
+
+  // Returning clock to "main" restores it to Main's center section.
+  cfg = ConfigStore.assignWidgetToIsland(cfg, "omarchy.clock", "main");
+  assert.deepEqual(ConfigStore.filterSectionsForMain(runtimeSections, cfg, stableMap).center, ["omarchy.clock#11"]);
+  assert.equal(ConfigStore.ownerIslandOfWidget(cfg, "omarchy.clock", stableMap), "main");
+});
+
+test("backgroundImageFit normalization, per-island override, and geometry math for all 6 modes", () => {
+  // Default & invalid fallback.
+  assert.equal(ConfigStore.defaults().backgroundImageFit, "cover");
+  assert.equal(ConfigStore.normalize({ backgroundImageFit: "bogus" }).backgroundImageFit, "cover");
+  assert.equal(ConfigStore.normalize({ backgroundImageFit: "screen" }).backgroundImageFit, "screen");
+
+  // Per-island override works independently of global fit mode.
+  let cfg = ConfigStore.createIsland(ConfigStore.normalize({ backgroundImageFit: "screen" }), "top").cfg;
+  assert.equal(ConfigStore.resolveIslandConfig(cfg, "island-2", "top").backgroundImageFit, "screen");
+  cfg = ConfigStore.patchIslandStyle(cfg, "island-2", { backgroundImageFit: "repeat" });
+  assert.equal(ConfigStore.resolveIslandConfig(cfg, "main", "top").backgroundImageFit, "screen");
+  assert.equal(ConfigStore.resolveIslandConfig(cfg, "island-2", "top").backgroundImageFit, "repeat");
+
+  // 1. cover
+  assert.deepEqual(
+    ConfigStore.resolveBackgroundImageGeometry({ fitMode: "cover", boxWidth: 400, boxHeight: 40, imageWidth: 1920, imageHeight: 1080 }),
+    { x: 0, y: 0, width: 400, height: 40, scale: 1, fillMode: "preserveAspectCrop" }
+  );
+
+  // 2. stretch
+  assert.deepEqual(
+    ConfigStore.resolveBackgroundImageGeometry({ fitMode: "stretch", boxWidth: 400, boxHeight: 40, imageWidth: 1920, imageHeight: 1080 }),
+    { x: 0, y: 0, width: 400, height: 40, scale: 1, fillMode: "stretch" }
+  );
+
+  // 3. fitHeight: 800x400 image fitted to 40px height -> 80x40 centered at x=160 in a 400px bar.
+  assert.deepEqual(
+    ConfigStore.resolveBackgroundImageGeometry({ fitMode: "fitHeight", boxWidth: 400, boxHeight: 40, imageWidth: 800, imageHeight: 400 }),
+    { x: 160, y: 0, width: 80, height: 40, scale: 1, fillMode: "stretch" }
+  );
+
+  // 4. fitWidth: 800x400 image fitted to 400px width -> 400x200 centered vertically at y=-80 in a 40px bar.
+  assert.deepEqual(
+    ConfigStore.resolveBackgroundImageGeometry({ fitMode: "fitWidth", boxWidth: 400, boxHeight: 40, imageWidth: 800, imageHeight: 400 }),
+    { x: 0, y: -80, width: 400, height: 200, scale: 1, fillMode: "stretch" }
+  );
+
+  // 5. repeat: small 32x32 tile keeps scale=1; oversized 400x400 tile scales cleanly to bar height (40/400 = 0.1).
+  const smallTile = ConfigStore.resolveBackgroundImageGeometry({ fitMode: "repeat", boxWidth: 400, boxHeight: 40, imageWidth: 32, imageHeight: 32 });
+  assert.deepEqual(smallTile, { x: 0, y: 0, width: 400, height: 40, scale: 1, fillMode: "tile" });
+  const largeTile = ConfigStore.resolveBackgroundImageGeometry({ fitMode: "repeat", boxWidth: 400, boxHeight: 40, imageWidth: 400, imageHeight: 400 });
+  assert.equal(largeTile.fillMode, "tile");
+  assert.equal(largeTile.scale, 0.1);
+  assert.equal(largeTile.width, 4000);
+  assert.equal(largeTile.height, 400);
+
+  // 6. screen (Screen Cut): 1920x1080 image across 1920x1080 screen gives each island its exact screen-aligned slice.
+  const topLeftIsland = ConfigStore.resolveBackgroundImageGeometry({
+    fitMode: "screen", boxWidth: 300, boxHeight: 40,
+    imageWidth: 1920, imageHeight: 1080,
+    screenWidth: 1920, screenHeight: 1080,
+    screenX: 20, screenY: 10
+  });
+  assert.deepEqual(topLeftIsland, { x: -20, y: -10, width: 1920, height: 1080, scale: 1, fillMode: "stretch" });
+
+  const bottomRightIsland = ConfigStore.resolveBackgroundImageGeometry({
+    fitMode: "screen", boxWidth: 300, boxHeight: 40,
+    imageWidth: 1920, imageHeight: 1080,
+    screenWidth: 1920, screenHeight: 1080,
+    screenX: 1600, screenY: 1030
+  });
+  assert.deepEqual(bottomRightIsland, { x: -1600, y: -1030, width: 1920, height: 1080, scale: 1, fillMode: "stretch" });
+
+  // Non-16:9 image (e.g. 2000x2000 square on 1920x1080 screen) scales to cover (1920x1920) centered at offY=-420.
+  const squareCover = ConfigStore.resolveBackgroundImageGeometry({
+    fitMode: "screen", boxWidth: 300, boxHeight: 40,
+    imageWidth: 2000, imageHeight: 2000,
+    screenWidth: 1920, screenHeight: 1080,
+    screenX: 100, screenY: 50
+  });
+  assert.deepEqual(squareCover, { x: -100, y: -470, width: 1920, height: 1920, scale: 1, fillMode: "stretch" });
+});
+
+test("textWeight and textShadow normalize cleanly and override per island", () => {
+  assert.equal(ConfigStore.defaults().textWeight, 600);
+  assert.equal(ConfigStore.defaults().textShadow, 0);
+  assert.equal(ConfigStore.normalize({ textWeight: 50 }).textWeight, 100);
+  assert.equal(ConfigStore.normalize({ textWeight: 1200 }).textWeight, 900);
+  assert.equal(ConfigStore.normalize({ textWeight: 700, textShadow: 55.25 }).textWeight, 700);
+  assert.equal(ConfigStore.normalize({ textWeight: 700, textShadow: 55.25 }).textShadow, 55.25);
+  assert.equal(ConfigStore.textWeightName(100), "thin");
+  assert.equal(ConfigStore.textWeightName(400), "normal");
+  assert.equal(ConfigStore.textWeightName(600), "semiBold");
+  assert.equal(ConfigStore.textWeightName(700), "bold");
+  assert.equal(ConfigStore.textWeightName(900), "black");
+
+  let cfg = ConfigStore.createIsland(ConfigStore.normalize({ textWeight: 600, textShadow: 0 }), "top").cfg;
+  cfg = ConfigStore.patchIslandStyle(cfg, "island-2", { textWeight: 800, textShadow: 65 });
+  assert.equal(ConfigStore.resolveIslandConfig(cfg, "main", "top").textWeight, 600);
+  assert.equal(ConfigStore.resolveIslandConfig(cfg, "main", "top").textShadow, 0);
+  assert.equal(ConfigStore.resolveIslandConfig(cfg, "island-2", "top").textWeight, 800);
+  assert.equal(ConfigStore.resolveIslandConfig(cfg, "island-2", "top").textShadow, 65);
+});

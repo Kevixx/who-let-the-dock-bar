@@ -217,3 +217,28 @@ test("Omarchy runtime contract: required qs.Commons, qs.Ui components & CLI help
     );
   }
 });
+
+test("Internal contract: every root.bar member used by DockStrip is exposed on barContext", () => {
+  const dockSrc = readText(path.join(PLUGIN_ROOT, "components", "DockStrip.qml"));
+  const barSrc = readText(path.join(PLUGIN_ROOT, "Bar.qml"));
+  const ctxMatch = /readonly property QtObject barContext:\s*QtObject\s*\{([\s\S]*?)\n    \}/.exec(barSrc);
+  assert.ok(ctxMatch, "barContext block not found in Bar.qml");
+  const ctxBody = ctxMatch[1];
+
+  const referenced = new Set();
+  for (const m of dockSrc.matchAll(/\broot\.bar\.([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+    referenced.add(m[1]);
+  }
+  assert.ok(referenced.has("toggleAppGrid"), "Expected DockStrip to call root.bar.toggleAppGrid");
+
+  const missing = [...referenced].filter((name) => {
+    const propRe = new RegExp(`property\\s+\\S+\\s+${name}\\b`);
+    const fnRe = new RegExp(`function\\s+${name}\\s*\\(`);
+    return !propRe.test(ctxBody) && !fnRe.test(ctxBody);
+  });
+  assert.deepEqual(
+    missing,
+    [],
+    `DockStrip accesses root.bar members missing from barWindow.barContext: ${missing.join(", ")}`
+  );
+});

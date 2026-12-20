@@ -26,7 +26,12 @@ Item {
 
   property bool opened: false
   property var cfg: ConfigStore.defaults()
+  property string selectedIslandId: "all"
+  property string pendingSelectedIsland: ""
+  property var shellLayoutWidgets: []
   property string detectedShortcut: ""
+  property bool defaultShortcutActive: true
+  property var detectedIslandShortcuts: ({})
   property string shortcutDraft: ""
   property string shortcutStatus: ""
   property bool shortcutStatusError: false
@@ -37,9 +42,36 @@ Item {
   property var activeSlider: null
   property string bindingsLoadState: "idle"
   property string bindingsContent: ""
-  property string pendingApplyCombo: ""
-  property string savingCombo: ""
-  readonly property bool applyingShortcut: pendingApplyCombo.length > 0 || savingCombo.length > 0
+  property var pendingShortcutOp: null
+  property var savingShortcutOp: null
+  readonly property bool applyingShortcut: pendingShortcutOp !== null || savingShortcutOp !== null
+  readonly property string effectiveGlobalShortcut: detectedShortcut
+    || (defaultShortcutActive ? ShortcutHelper.DEFAULT_SHORTCUT : "")
+  readonly property string activeDetectedShortcut: editingAll
+    ? detectedShortcut
+    : String((detectedIslandShortcuts && detectedIslandShortcuts[selectedIslandId]) || "")
+  readonly property var activeShortcutPresets: editingAll ? ShortcutHelper.PRESETS : ShortcutHelper.ISLAND_PRESETS
+  readonly property string shortcutConflictOwner: {
+    const clean = ShortcutHelper.sanitizeCombo(shortcutDraft)
+    if (!clean) return ""
+    if (!editingAll && effectiveGlobalShortcut && clean === effectiveGlobalShortcut) return strings.t("islandAll")
+    const map = detectedIslandShortcuts || {}
+    for (const id in map) {
+      if (id === selectedIslandId) continue
+      if (map[id] !== clean) continue
+      if (id === "main") return root.cfg.mainName || strings.t("islandMain")
+      const isl = ConfigStore.findIsland(root.cfg, id)
+      return isl ? isl.name : id
+    }
+    return ""
+  }
+
+  onSelectedIslandIdChanged: {
+    root.recordingShortcut = false
+    root.shortcutStatus = ""
+    root.shortcutStatusError = false
+    root.shortcutDraft = root.activeDetectedShortcut || (root.editingAll ? (root.effectiveGlobalShortcut || ShortcutHelper.DEFAULT_SHORTCUT) : "")
+  }
 
   readonly property string home: Quickshell.env("HOME")
   readonly property string configPath: home + "/.config/omarchy/" + ConfigStore.CONFIG_FILENAME
@@ -47,35 +79,73 @@ Item {
   readonly property string bindingsPath: home + "/.config/hypr/bindings.lua"
   readonly property string barPosition: root.shell && root.shell.bar ? String(root.shell.bar.position || "bottom") : "bottom"
   readonly property bool barVertical: barPosition === "left" || barPosition === "right"
+  readonly property bool hasExtraIslands: Array.isArray(root.cfg.islands) && root.cfg.islands.length > 0
+  readonly property bool editingAll: selectedIslandId === "all"
+  readonly property bool editingMain: selectedIslandId === "main"
+  readonly property bool editingExtraIsland: !editingAll && !editingMain
+  readonly property var activeCfg: editingAll ? root.cfg : ConfigStore.resolveIslandConfig(root.cfg, selectedIslandId, barPosition)
+  readonly property string activeBarPosition: editingExtraIsland ? String(activeCfg.position || "top") : barPosition
+  readonly property bool activeBarVertical: activeBarPosition === "left" || activeBarPosition === "right"
+  readonly property string activeEffectiveVisibilityMode: editingAll
+    ? String(root.cfg.visibilityMode || "manual")
+    : String(activeCfg.effectiveVisibilityMode || root.cfg.visibilityMode || "manual")
+  readonly property bool activeHasCustomAutoHideDelay: !editingAll && !!(activeCfg.overriddenKeys && activeCfg.overriddenKeys.autoHideDelay)
+  readonly property int mainOverrideCount: (root.cfg && root.cfg.mainStyle ? Object.keys(root.cfg.mainStyle).length : 0)
+    + (root.cfg && root.cfg.mainVisibilityOverride && root.cfg.mainVisibilityOverride !== "inherit" ? 1 : 0)
+  readonly property var copyStyleSources: {
+    if (editingAll) return []
+    const out = []
+    const mainStyleCount = root.cfg && root.cfg.mainStyle ? Object.keys(root.cfg.mainStyle).length : 0
+    if (selectedIslandId !== "main" && mainStyleCount > 0) {
+      out.push({ id: "main", name: root.cfg.mainName || strings.t("islandMain") })
+    }
+    const list = Array.isArray(root.cfg.islands) ? root.cfg.islands : []
+    for (let i = 0; i < list.length; i++) {
+      const isl = list[i]
+      if (!isl || isl.id === selectedIslandId) continue
+      const cnt = isl.style ? Object.keys(isl.style).length : 0
+      if (cnt > 0) out.push({ id: isl.id, name: isl.name })
+    }
+    return out
+  }
   readonly property real refScreenWidth: Quickshell.screens.length > 0 && Quickshell.screens[0].width > 0 ? Quickshell.screens[0].width : 1920
   readonly property real refScreenHeight: Quickshell.screens.length > 0 && Quickshell.screens[0].height > 0 ? Quickshell.screens[0].height : 1080
-  readonly property int resolvedBarThicknessPx: ConfigStore.resolveThicknessPx(root.cfg, refScreenWidth, refScreenHeight, Style.space(18))
-  readonly property string effectiveBarPosition: ConfigStore.resolveAnchoredEdge(root.cfg, barPosition, refScreenWidth, refScreenHeight, resolvedBarThicknessPx).edge
-  readonly property int resolvedSectionGapPx: ConfigStore.resolveSectionGapPx(root.cfg, resolvedBarThicknessPx)
-  readonly property int resolvedEndPaddingPx: ConfigStore.resolveEndPaddingPx(root.cfg, resolvedBarThicknessPx)
-  readonly property int resolvedBorderWidthPx: ConfigStore.resolveBorderWidthPx(root.cfg, resolvedBarThicknessPx)
+  readonly property int resolvedBarThicknessPx: ConfigStore.resolveThicknessPx(root.activeCfg, refScreenWidth, refScreenHeight, Style.space(18))
+  readonly property string effectiveBarPosition: ConfigStore.resolveAnchoredEdge(root.activeCfg, activeBarPosition, refScreenWidth, refScreenHeight, resolvedBarThicknessPx).edge
+  readonly property int resolvedSectionGapPx: ConfigStore.resolveSectionGapPx(root.activeCfg, resolvedBarThicknessPx)
+  readonly property int resolvedEndPaddingPx: ConfigStore.resolveEndPaddingPx(root.activeCfg, resolvedBarThicknessPx)
+  readonly property int resolvedBorderWidthPx: ConfigStore.resolveBorderWidthPx(root.activeCfg, resolvedBarThicknessPx)
   readonly property bool allCornerRadiiEqual:
-    Math.abs(root.cfg.cornerTopLeftRadiusPercent - root.cfg.cornerTopRightRadiusPercent) < 0.005
-    && Math.abs(root.cfg.cornerTopLeftRadiusPercent - root.cfg.cornerBottomLeftRadiusPercent) < 0.005
-    && Math.abs(root.cfg.cornerTopLeftRadiusPercent - root.cfg.cornerBottomRightRadiusPercent) < 0.005
-  readonly property var resolvedDockMetrics: ConfigStore.resolveDockIconMetrics(root.cfg, resolvedBarThicknessPx)
+    Math.abs(root.activeCfg.cornerTopLeftRadiusPercent - root.activeCfg.cornerTopRightRadiusPercent) < 0.005
+    && Math.abs(root.activeCfg.cornerTopLeftRadiusPercent - root.activeCfg.cornerBottomLeftRadiusPercent) < 0.005
+    && Math.abs(root.activeCfg.cornerTopLeftRadiusPercent - root.activeCfg.cornerBottomRightRadiusPercent) < 0.005
+  readonly property var resolvedDockMetrics: ConfigStore.resolveDockIconMetrics(root.activeCfg, resolvedBarThicknessPx)
   property string shellDockVisibility: "first-app"
   property string shellBarBackground: "none"
   property bool settingsWidgetInBar: false
-  readonly property string customBackgroundHex: ConfigStore.normalizeHexColor(root.cfg.backgroundColor)
+  readonly property string customBackgroundHex: ConfigStore.normalizeHexColor(root.activeCfg.backgroundColor)
   readonly property bool hasCustomBackgroundColor: customBackgroundHex !== ""
-  readonly property string customIconHex: ConfigStore.normalizeHexColor(root.cfg.iconColor)
+  readonly property string customIconHex: ConfigStore.normalizeHexColor(root.activeCfg.iconColor)
   readonly property color effectiveIconColor: customIconHex !== "" ? customIconHex : Commons.Color.bar.text
-  readonly property bool hasBorder: root.cfg.borderStyle !== "none"
-  readonly property string customBorderHex: ConfigStore.normalizeHexColor(root.cfg.borderColor)
+  readonly property int activeTextWeight: ConfigStore.normalizeTextWeight(root.activeCfg.textWeight, 600)
+  readonly property real activeTextShadow: Math.max(0, Math.min(100, Number(root.activeCfg.textShadow || 0)))
+  readonly property color effectivePreviewShadowColor: {
+    if (activeTextShadow <= 0) return "transparent"
+    const fg = effectiveIconColor
+    const isLight = ConfigStore.rgbRelativeLuminance(fg.r, fg.g, fg.b) > 0.35
+    return isLight ? Qt.rgba(0, 0, 0, activeTextShadow / 100) : Qt.rgba(1, 1, 1, activeTextShadow / 100)
+  }
+  readonly property bool hasBorder: root.activeCfg.borderStyle !== "none"
+  readonly property string customBorderHex: ConfigStore.normalizeHexColor(root.activeCfg.borderColor)
   readonly property color effectiveBorderColor: customBorderHex !== "" ? customBorderHex : Commons.Color.popups.border
-  readonly property string resolvedBackgroundImagePath: ConfigStore.resolveImageFilePath(root.cfg.backgroundImage, root.home)
+  readonly property string resolvedBackgroundImagePath: ConfigStore.resolveImageFilePath(root.activeCfg.backgroundImage, root.home)
   readonly property url backgroundImageUrl: resolvedBackgroundImagePath !== "" ? ConfigStore.toFileUrl(resolvedBackgroundImagePath) : ""
   readonly property bool hasBackgroundImage: resolvedBackgroundImagePath !== ""
+  readonly property string activeBarLook: ConfigStore.resolveBarLook(root.activeCfg, shellBarBackground === "none", shellBarBackground === "glassy")
   readonly property real autoBackgroundOpacity: hasCustomBackgroundColor
     ? 100.0
-    : (shellBarBackground === "opaque" ? 100.0 : (shellBarBackground === "glassy" ? 35.0 : 0.0))
-  readonly property real effectiveBackgroundOpacity: root.cfg.backgroundOpacity >= 0 ? root.cfg.backgroundOpacity : root.autoBackgroundOpacity
+    : (activeBarLook === "opaque" ? 100.0 : (activeBarLook === "glassy" ? 35.0 : 0.0))
+  readonly property real effectiveBackgroundOpacity: root.activeCfg.backgroundOpacity >= 0 ? root.activeCfg.backgroundOpacity : root.autoBackgroundOpacity
   readonly property color effectivePreviewBaseColor: hasCustomBackgroundColor ? customBackgroundHex : Commons.Color.bar.background
   readonly property color effectivePreviewColor: effectiveBackgroundOpacity <= 0
     ? "transparent"
@@ -86,14 +156,35 @@ Item {
     directory: Qt.resolvedUrl("i18n")
   }
 
+  function validateSelectedIsland() {
+    if (root.pendingSelectedIsland.length > 0) {
+      const target = root.pendingSelectedIsland
+      root.pendingSelectedIsland = ""
+      if (target === "all" || target === "main" || ConfigStore.findIsland(root.cfg, target)) {
+        root.selectedIslandId = target
+        return
+      }
+    }
+    if (root.selectedIslandId !== "all" && root.selectedIslandId !== "main"
+        && !ConfigStore.findIsland(root.cfg, root.selectedIslandId)) {
+      root.selectedIslandId = "all"
+    }
+  }
+
   FileView {
     id: configFile
     path: root.configPath
     watchChanges: true
     atomicWrites: true
     printErrors: false
-    onLoaded: root.cfg = ConfigStore.parseJson(text())
-    onLoadFailed: root.cfg = ConfigStore.defaults()
+    onLoaded: {
+      root.cfg = ConfigStore.parseJson(text())
+      root.validateSelectedIsland()
+    }
+    onLoadFailed: {
+      root.cfg = ConfigStore.defaults()
+      root.validateSelectedIsland()
+    }
     onFileChanged: reload()
   }
 
@@ -141,6 +232,36 @@ Item {
     }
   }
 
+  function parseShellLayoutWidgets(raw) {
+    try {
+      const parsed = JSON.parse(String(raw || ""))
+      const layout = parsed && parsed.bar && typeof parsed.bar.layout === "object" ? parsed.bar.layout : null
+      if (!layout) return []
+      return ConfigStore.listLayoutWidgets(layout)
+    } catch (e) {
+      return []
+    }
+  }
+
+  function friendlyWidgetLabel(item) {
+    if (!item) return ""
+    const rawId = String(item.id || "")
+    const stableId = String(item.stableId || rawId)
+    let base = rawId
+    if (rawId === ConfigStore.PLUGIN_ID) {
+      base = "Nav Bar"
+    } else if (rawId.indexOf("omarchy.") === 0) {
+      const tail = rawId.slice(8).replace(/[_-]+/g, " ")
+      base = tail.length > 0 ? (tail.charAt(0).toUpperCase() + tail.slice(1)) : rawId
+    } else if (rawId.indexOf(".") !== -1) {
+      const parts = rawId.split(".")
+      const last = parts[parts.length - 1].replace(/[_-]+/g, " ")
+      base = last.length > 0 ? (last.charAt(0).toUpperCase() + last.slice(1)) : rawId
+    }
+    const dupMatch = /@(\d+)$/.exec(stableId)
+    return dupMatch ? (base + " #" + dupMatch[1]) : base
+  }
+
   FileView {
     id: shellConfigFile
     path: root.shellConfigPath
@@ -151,11 +272,13 @@ Item {
       root.shellDockVisibility = root.parseStandaloneDockVisibility(raw)
       root.shellBarBackground = root.parseBarBackground(raw)
       root.settingsWidgetInBar = root.parseSettingsWidgetInBar(raw)
+      root.shellLayoutWidgets = root.parseShellLayoutWidgets(raw)
     }
     onLoadFailed: {
       root.shellDockVisibility = "first-app"
       root.shellBarBackground = "none"
       root.settingsWidgetInBar = false
+      root.shellLayoutWidgets = []
     }
     onFileChanged: reload()
   }
@@ -170,16 +293,19 @@ Item {
       const content = String(text())
       root.bindingsLoadState = "loaded"
       root.bindingsContent = content
-      const detected = ShortcutHelper.detectToggleBinding(content)
-      root.detectedShortcut = detected
-      if (!root.shortcutDraft) root.shortcutDraft = detected || ShortcutHelper.DEFAULT_SHORTCUT
-      if (root.pendingApplyCombo.length > 0) {
-        const combo = root.pendingApplyCombo
-        root.savingCombo = combo
-        root.pendingApplyCombo = ""
+      root.detectedShortcut = ShortcutHelper.detectToggleBinding(content)
+      root.detectedIslandShortcuts = ShortcutHelper.detectIslandBindings(content)
+      root.defaultShortcutActive = ShortcutHelper.isDefaultToggleActive(content)
+      if (!root.shortcutDraft) {
+        root.shortcutDraft = root.activeDetectedShortcut || (root.editingAll ? (root.effectiveGlobalShortcut || ShortcutHelper.DEFAULT_SHORTCUT) : "")
+      }
+      if (root.pendingShortcutOp) {
+        const op = root.pendingShortcutOp
+        root.savingShortcutOp = op
+        root.pendingShortcutOp = null
         // Defer setText out of FileView.onLoaded so Quickshell finishes clearing
         // the read operation first; otherwise it drops the write's saved signal.
-        Qt.callLater(function() { root.commitShortcutWrite(content, combo) })
+        Qt.callLater(function() { root.commitShortcutOp(content, op) })
       }
     }
     onLoadFailed: function(error) {
@@ -188,38 +314,56 @@ Item {
       root.bindingsContent = ""
       if (isMissing) {
         root.detectedShortcut = ""
-        if (!root.shortcutDraft) root.shortcutDraft = ShortcutHelper.DEFAULT_SHORTCUT
-        if (root.pendingApplyCombo.length > 0) {
-          const combo = root.pendingApplyCombo
-          root.savingCombo = combo
-          root.pendingApplyCombo = ""
-          Qt.callLater(function() { root.commitShortcutWrite("", combo) })
+        root.detectedIslandShortcuts = ({})
+        root.defaultShortcutActive = true
+        if (!root.shortcutDraft) {
+          root.shortcutDraft = root.editingAll ? ShortcutHelper.DEFAULT_SHORTCUT : ""
         }
-      } else if (root.pendingApplyCombo.length > 0) {
+        if (root.pendingShortcutOp) {
+          const op = root.pendingShortcutOp
+          root.savingShortcutOp = op
+          root.pendingShortcutOp = null
+          Qt.callLater(function() { root.commitShortcutOp("", op) })
+        }
+      } else if (root.pendingShortcutOp) {
         shortcutOpTimer.stop()
-        root.pendingApplyCombo = ""
-        root.shortcutStatusError = true
-        root.shortcutStatus = strings.t("shortcutReadError")
+        const silent = !!root.pendingShortcutOp.silent
+        root.pendingShortcutOp = null
+        if (!silent) {
+          root.shortcutStatusError = true
+          root.shortcutStatus = strings.t("shortcutReadError")
+        }
       }
     }
     onSaved: {
       shortcutOpTimer.stop()
-      if (root.savingCombo.length > 0) {
-        const applied = root.savingCombo
-        root.savingCombo = ""
-        root.detectedShortcut = applied
-        root.shortcutDraft = applied
-        root.shortcutStatusError = false
-        root.shortcutStatus = strings.t("shortcutApplied")
+      if (root.savingShortcutOp) {
+        const op = root.savingShortcutOp
+        root.savingShortcutOp = null
+        root.detectedShortcut = ShortcutHelper.detectToggleBinding(root.bindingsContent)
+        root.detectedIslandShortcuts = ShortcutHelper.detectIslandBindings(root.bindingsContent)
+        root.defaultShortcutActive = ShortcutHelper.isDefaultToggleActive(root.bindingsContent)
+        if (op.scope === root.selectedIslandId) {
+          root.shortcutDraft = op.action === "remove" ? "" : op.combo
+        }
+        if (!op.silent) {
+          root.shortcutStatusError = false
+          root.shortcutStatus = op.action === "remove"
+            ? strings.t("shortcutCleared")
+            : strings.t("shortcutApplied")
+        }
         Util.execArgv(["hyprctl", "reload"])
       }
     }
     onSaveFailed: function(error) {
       shortcutOpTimer.stop()
-      if (root.savingCombo.length > 0) {
-        root.savingCombo = ""
-        root.shortcutStatusError = true
-        root.shortcutStatus = strings.t("shortcutWriteError")
+      if (root.savingShortcutOp) {
+        const silent = !!root.savingShortcutOp.silent
+        root.savingShortcutOp = null
+        if (!silent) {
+          root.shortcutStatusError = true
+          root.shortcutStatus = strings.t("shortcutWriteError")
+        }
       }
     }
     onFileChanged: {
@@ -232,22 +376,127 @@ Item {
     interval: 5000
     repeat: false
     onTriggered: {
-      if (root.pendingApplyCombo.length > 0) {
-        root.pendingApplyCombo = ""
-        root.shortcutStatusError = true
-        root.shortcutStatus = strings.t("shortcutReadError")
-      } else if (root.savingCombo.length > 0) {
-        root.savingCombo = ""
-        root.shortcutStatusError = true
-        root.shortcutStatus = strings.t("shortcutWriteError")
+      if (root.pendingShortcutOp) {
+        const silent = !!root.pendingShortcutOp.silent
+        root.pendingShortcutOp = null
+        if (!silent) {
+          root.shortcutStatusError = true
+          root.shortcutStatus = strings.t("shortcutReadError")
+        }
+      } else if (root.savingShortcutOp) {
+        const silent = !!root.savingShortcutOp.silent
+        root.savingShortcutOp = null
+        if (!silent) {
+          root.shortcutStatusError = true
+          root.shortcutStatus = strings.t("shortcutWriteError")
+        }
       }
     }
   }
 
-  function patchConfig(patch) {
-    const next = ConfigStore.withPatch(root.cfg, patch)
+  function saveConfig(next) {
     root.cfg = next
     configFile.setText(ConfigStore.serialize(next))
+  }
+
+  function patchConfig(patch) {
+    root.saveConfig(ConfigStore.withPatch(root.cfg, patch))
+  }
+
+  function patchActiveStyle(patch) {
+    root.saveConfig(ConfigStore.patchIslandStyle(root.cfg, root.selectedIslandId, patch))
+  }
+
+  function setMainBarPosition(pos) {
+    if (root.shell && typeof root.shell.mutateShellConfig === "function") {
+      root.shell.mutateShellConfig(function(config) {
+        if (!config || typeof config !== "object") return
+        if (!config.bar || typeof config.bar !== "object") config.bar = {}
+        config.bar.position = pos
+      })
+    } else {
+      Util.execArgv(["omarchy-bar", "position", pos])
+    }
+  }
+
+  function patchActivePlacement(patch) {
+    const nextPos = patch && patch.position !== undefined ? String(patch.position) : ""
+    root.saveConfig(ConfigStore.updateIsland(root.cfg, root.selectedIslandId, patch))
+    if (nextPos && (root.editingAll || root.editingMain)) {
+      root.setMainBarPosition(nextPos)
+    }
+  }
+
+  function createNewIsland() {
+    const res = ConfigStore.createIsland(root.cfg, root.barPosition)
+    if (!res || !res.island) return
+    root.saveConfig(res.cfg)
+    root.selectedIslandId = res.island.id
+  }
+
+  function deleteSelectedIsland() {
+    if (!root.editingExtraIsland) return
+    root.clearIslandHighlight()
+    const removedId = root.selectedIslandId
+    const next = ConfigStore.deleteIsland(root.cfg, removedId)
+    root.saveConfig(next)
+    root.selectedIslandId = next.islands.length > 0 ? "main" : "all"
+    if (root.detectedIslandShortcuts && root.detectedIslandShortcuts[removedId]) {
+      root.clearIslandShortcut(removedId, true)
+    }
+  }
+
+  function resetSelectedIslandStyle() {
+    if (root.editingAll) return
+    root.saveConfig(ConfigStore.resetIslandStyle(root.cfg, root.selectedIslandId))
+  }
+
+  function copyStyleFrom(sourceId) {
+    if (root.editingAll || !sourceId || sourceId === root.selectedIslandId) return
+    root.saveConfig(ConfigStore.copyIslandStyle(root.cfg, sourceId, root.selectedIslandId, root.barPosition))
+  }
+
+  function setSelectedIslandVisibility(mode) {
+    if (root.editingAll) {
+      root.setVisibilityMode(mode)
+      return
+    }
+    if (root.editingMain) {
+      root.patchConfig({ mainVisibilityOverride: mode })
+    } else {
+      root.patchActivePlacement({ visibilityOverride: mode })
+    }
+    if (mode === "manual" || mode === "hover") {
+      Util.execArgv(["omarchy", "toggle", "bar", "off"])
+    }
+  }
+
+  function widgetCountForIsland(islandId) {
+    const id = String(islandId || "main")
+    let count = 0
+    const list = Array.isArray(root.shellLayoutWidgets) ? root.shellLayoutWidgets : []
+    for (let i = 0; i < list.length; i++) {
+      if (ConfigStore.ownerIslandOfWidget(root.cfg, list[i].stableId) === id) count++
+    }
+    if (root.cfg.dockEnabled && root.cfg.dockIslandId === id) count++
+    return count
+  }
+
+  function toggleWidgetOnSelectedIsland(stableId) {
+    if (root.editingAll || !stableId) return
+    const owner = ConfigStore.ownerIslandOfWidget(root.cfg, stableId)
+    if (root.editingMain) {
+      if (owner !== "main") {
+        root.saveConfig(ConfigStore.assignWidgetToIsland(root.cfg, stableId, "main"))
+      }
+      return
+    }
+    const dest = owner === root.selectedIslandId ? "main" : root.selectedIslandId
+    root.saveConfig(ConfigStore.assignWidgetToIsland(root.cfg, stableId, dest))
+  }
+
+  function setDockIsland(islandId) {
+    root.saveConfig(ConfigStore.assignDockToIsland(root.cfg, islandId))
   }
 
   function setSettingsWidgetInBar(show) {
@@ -321,6 +570,7 @@ Item {
       standaloneDockManaged: false,
       settingsWidgetSeeded: wasSeeded
     })
+    root.selectedIslandId = "all"
     root.cfg = next
     configFile.setText(ConfigStore.serialize(next))
     if (wasEnabled && !next.dockEnabled && restoreVis && root.shellDockVisibility === "off") {
@@ -330,10 +580,10 @@ Item {
   }
 
   function setVisibilityMode(mode) {
-    root.patchConfig({ visibilityMode: mode })
-    // Ensure bar-off is cleared when entering manual or hover mode so the bar
-    // or edge hover sensor becomes active right away.
-    if (mode === "manual" || mode === "hover") {
+    root.saveConfig(ConfigStore.updateIsland(root.cfg, "all", { visibilityMode: mode }))
+    // Ensure bar-off is cleared when entering always, manual, or hover mode so
+    // the bar or edge hover sensor becomes active right away.
+    if (mode === "always" || mode === "manual" || mode === "hover") {
       Util.execArgv(["omarchy", "toggle", "bar", "off"])
     }
   }
@@ -387,28 +637,47 @@ Item {
     return true
   }
 
-  function commitShortcutWrite(existingText, combo) {
-    const res = ShortcutHelper.applyToggleBinding(existingText, combo)
+  function commitShortcutOp(existingText, op) {
+    if (!op) return
+    let res = null
+    if (op.scope === "all") {
+      res = ShortcutHelper.applyToggleBinding(existingText, op.combo)
+    } else if (op.action === "remove") {
+      res = ShortcutHelper.removeIslandToggleBinding(existingText, op.scope)
+    } else {
+      res = ShortcutHelper.applyIslandToggleBinding(existingText, op.scope, op.combo, op.label)
+    }
     if (!res || !res.ok) {
       shortcutOpTimer.stop()
-      root.savingCombo = ""
-      root.shortcutStatusError = true
-      root.shortcutStatus = (res && res.error === "ambiguous_markers")
-        ? strings.t("shortcutAmbiguousMarkers")
-        : strings.t("shortcutInvalid")
+      root.savingShortcutOp = null
+      if (!op.silent) {
+        root.shortcutStatusError = true
+        root.shortcutStatus = (res && res.error === "ambiguous_markers")
+          ? strings.t("shortcutAmbiguousMarkers")
+          : strings.t("shortcutInvalid")
+      }
       return
     }
+    root.bindingsContent = res.content
     if (res.content === existingText) {
       shortcutOpTimer.stop()
-      root.savingCombo = ""
-      root.detectedShortcut = combo
-      root.shortcutDraft = combo
-      root.shortcutStatusError = false
-      root.shortcutStatus = strings.t("shortcutApplied")
+      root.savingShortcutOp = null
+      root.detectedShortcut = ShortcutHelper.detectToggleBinding(res.content)
+      root.detectedIslandShortcuts = ShortcutHelper.detectIslandBindings(res.content)
+      root.defaultShortcutActive = ShortcutHelper.isDefaultToggleActive(res.content)
+      if (op.scope === root.selectedIslandId) {
+        root.shortcutDraft = op.action === "remove" ? "" : op.combo
+      }
+      if (!op.silent) {
+        root.shortcutStatusError = false
+        root.shortcutStatus = op.action === "remove"
+          ? strings.t("shortcutCleared")
+          : strings.t("shortcutApplied")
+      }
       Util.execArgv(["hyprctl", "reload"])
       return
     }
-    root.savingCombo = combo
+    root.savingShortcutOp = op
     shortcutOpTimer.restart()
     bindingsFile.setText(res.content)
   }
@@ -423,7 +692,33 @@ Item {
     }
     root.shortcutStatusError = false
     root.shortcutStatus = ""
-    root.pendingApplyCombo = clean
+    root.pendingShortcutOp = {
+      scope: root.selectedIslandId,
+      action: "set",
+      combo: clean,
+      label: root.editingAll ? "" : (root.activeCfg.islandName || strings.t("islandMain")),
+      silent: false
+    }
+    root.bindingsLoadState = "loading"
+    shortcutOpTimer.restart()
+    bindingsFile.reload()
+  }
+
+  function clearIslandShortcut(islandId, silent) {
+    if (root.applyingShortcut) return
+    const targetId = String(islandId || root.selectedIslandId)
+    if (!targetId || targetId === "all") return
+    if (!silent) {
+      root.shortcutStatusError = false
+      root.shortcutStatus = ""
+    }
+    root.pendingShortcutOp = {
+      scope: targetId,
+      action: "remove",
+      combo: "",
+      label: "",
+      silent: !!silent
+    }
     root.bindingsLoadState = "loading"
     shortcutOpTimer.restart()
     bindingsFile.reload()
@@ -474,7 +769,7 @@ Item {
         const normalized = ConfigStore.normalizeImagePath(pickedLine)
         if (normalized) {
           root.imagePickerError = ""
-          root.patchConfig({ backgroundImage: normalized })
+          root.patchActiveStyle({ backgroundImage: normalized })
         } else {
           root.imagePickerError = strings.t("backgroundImageInvalidPath")
         }
@@ -512,7 +807,7 @@ Item {
     const trimmed = String(rawText || "").trim()
     if (!trimmed) {
       root.imagePickerError = ""
-      root.patchConfig({ backgroundImage: "" })
+      root.patchActiveStyle({ backgroundImage: "" })
       return
     }
     const normalized = ConfigStore.normalizeImagePath(trimmed)
@@ -521,27 +816,49 @@ Item {
       return
     }
     root.imagePickerError = ""
-    root.patchConfig({ backgroundImage: normalized })
+    root.patchActiveStyle({ backgroundImage: normalized })
   }
+
+  property bool previewUsedGlobalToggle: false
 
   function previewAnimation() {
     if (root.previewingHide) return
     root.previewingHide = true
+    if (!root.editingAll) {
+      root.previewUsedGlobalToggle = false
+      Util.execArgv(["omarchy-shell", ConfigStore.PLUGIN_ID, "previewIsland", root.selectedIslandId])
+      previewRestoreTimer.restart()
+      return
+    }
+    root.previewUsedGlobalToggle = true
     Util.execArgv(["omarchy", "toggle", "bar"])
     previewRestoreTimer.restart()
   }
 
   Timer {
     id: previewRestoreTimer
-    interval: Math.max(450, Number(root.cfg.slideDuration || 200) + 420)
+    interval: Math.max(450, Number(root.activeCfg.slideDuration || 200) + 420)
     repeat: false
     onTriggered: {
-      Util.execArgv(["omarchy", "toggle", "bar"])
+      if (root.previewUsedGlobalToggle) Util.execArgv(["omarchy", "toggle", "bar"])
+      root.previewUsedGlobalToggle = false
       root.previewingHide = false
     }
   }
 
   function open(payloadJson) {
+    root.pendingSelectedIsland = ""
+    if (payloadJson) {
+      try {
+        const parsed = typeof payloadJson === "string" ? JSON.parse(payloadJson) : payloadJson
+        if (parsed && typeof parsed.island === "string" && parsed.island.length > 0) {
+          root.pendingSelectedIsland = parsed.island
+          if (parsed.island === "all" || parsed.island === "main" || ConfigStore.findIsland(root.cfg, parsed.island)) {
+            root.selectedIslandId = parsed.island
+          }
+        }
+      } catch (e) {}
+    }
     configFile.reload()
     shellConfigFile.reload()
     bindingsFile.reload()
@@ -555,7 +872,47 @@ Item {
     })
   }
 
+  property string hoveredIslandPillId: ""
+  property string sentHighlightIslandId: ""
+
+  function setHoveredIslandPill(islandId, isHovered) {
+    if (!root.opened) return
+    const id = String(islandId || "")
+    if (isHovered) {
+      root.hoveredIslandPillId = id
+      highlightLeaveTimer.stop()
+      root.flushIslandHighlight(id)
+    } else if (root.hoveredIslandPillId === id) {
+      root.hoveredIslandPillId = ""
+      highlightLeaveTimer.restart()
+    }
+  }
+
+  function clearIslandHighlight() {
+    highlightLeaveTimer.stop()
+    root.hoveredIslandPillId = ""
+    root.flushIslandHighlight("")
+  }
+
+  function flushIslandHighlight(targetId) {
+    const next = String(targetId || "")
+    if (next === root.sentHighlightIslandId) return
+    root.sentHighlightIslandId = next
+    Util.execArgv(["omarchy-shell", ConfigStore.PLUGIN_ID, "highlightIsland", next])
+  }
+
+  Timer {
+    id: highlightLeaveTimer
+    interval: 45
+    repeat: false
+    onTriggered: root.flushIslandHighlight(root.hoveredIslandPillId)
+  }
+
+  onOpenedChanged: if (!opened) root.clearIslandHighlight()
+  Component.onDestruction: root.clearIslandHighlight()
+
   function close() {
+    root.clearIslandHighlight()
     root.opened = false
     root.recordingShortcut = false
     root.pickingImage = false
@@ -563,7 +920,7 @@ Item {
     if (imagePickerProc.running) imagePickerProc.running = false
     imagePickerFinalizeFallback.stop()
     root.activeSlider = null
-    root.pendingApplyCombo = ""
+    root.pendingShortcutOp = null
     root.shortcutStatus = ""
   }
 
@@ -579,6 +936,50 @@ Item {
     color: Commons.Color.popups.text
     font.family: Style.font.family
     font.pixelSize: Style.font.body
+  }
+
+  component ScopedSectionHeader: RowLayout {
+    id: scopedHeader
+    required property string text
+    property bool globalOnly: false
+    readonly property string badgeLabel: globalOnly
+      ? strings.t("scopeBadgeGlobal")
+      : (root.editingAll ? strings.t("scopeBadgeAll") : (root.activeCfg.islandName || strings.t("islandMain")))
+    readonly property bool isIslandScoped: !globalOnly && !root.editingAll
+
+    Layout.fillWidth: true
+    spacing: Style.space(8)
+
+    PanelSectionHeader {
+      Layout.fillWidth: true
+      text: scopedHeader.text
+      foreground: Commons.Color.popups.text
+    }
+
+    Rectangle {
+      visible: root.hasExtraIslands || !root.editingAll
+      implicitWidth: scopeBadgeText.implicitWidth + Style.space(12)
+      implicitHeight: scopeBadgeText.implicitHeight + Style.space(4)
+      radius: Math.round(implicitHeight / 2)
+      color: scopedHeader.isIslandScoped
+        ? Util.alpha(Commons.Color.accent, 0.16)
+        : Util.alpha(Commons.Color.popups.text, 0.08)
+      border.width: 1
+      border.color: scopedHeader.isIslandScoped
+        ? Util.alpha(Commons.Color.accent, 0.55)
+        : Util.alpha(Commons.Color.popups.text, 0.18)
+
+      PlainText {
+        id: scopeBadgeText
+        anchors.centerIn: parent
+        text: scopedHeader.badgeLabel
+        font.pixelSize: Style.font.caption
+        font.bold: scopedHeader.isIslandScoped
+        color: scopedHeader.isIslandScoped
+          ? Commons.Color.accent
+          : Util.alpha(Commons.Color.popups.text, 0.68)
+      }
+    }
   }
 
   component SliderRow: ColumnLayout {
@@ -1127,10 +1528,295 @@ Item {
             width: bodyScroll.width
             spacing: Style.space(12)
 
-            // === Quick Preview Action ===
+            // === 0. Bar Islands ===
+            PanelSectionHeader {
+              Layout.fillWidth: true
+              text: strings.t("section.islands")
+              foreground: Commons.Color.popups.text
+            }
+
+            Flow {
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+
+              Button {
+                text: strings.t("islandAll")
+                bordered: true
+                selected: root.editingAll
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                fontSize: Style.font.caption
+                onHovered: function(h) { root.setHoveredIslandPill("all", h) }
+                onClicked: root.selectedIslandId = "all"
+              }
+
+              Button {
+                readonly property string baseName: root.cfg.mainName || strings.t("islandMain")
+                readonly property int widgetCnt: root.widgetCountForIsland("main")
+                text: root.hasExtraIslands
+                  ? (baseName + " (" + widgetCnt + ")")
+                  : baseName
+                bordered: true
+                selected: root.editingMain
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                fontSize: Style.font.caption
+                onHovered: function(h) { root.setHoveredIslandPill("main", h) }
+                onClicked: root.selectedIslandId = "main"
+              }
+
+              Repeater {
+                model: root.cfg.islands
+
+                Button {
+                  required property var modelData
+                  readonly property int widgetCnt: root.widgetCountForIsland(modelData ? modelData.id : "")
+                  text: modelData.name + " (" + widgetCnt + ")"
+                  bordered: true
+                  selected: root.selectedIslandId === modelData.id
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  fontSize: Style.font.caption
+                  onHovered: function(h) { root.setHoveredIslandPill(modelData.id, h) }
+                  onClicked: root.selectedIslandId = modelData.id
+                }
+              }
+
+              Button {
+                visible: root.cfg.islands.length < ConfigStore.MAX_ISLANDS
+                text: strings.t("islandNew")
+                bordered: true
+                foreground: Commons.Color.accent
+                accent: Commons.Color.accent
+                fontSize: Style.font.caption
+                onClicked: root.createNewIsland()
+              }
+            }
+
+            PlainText {
+              visible: root.editingAll
+              text: strings.t("islandScopeAll")
+              font.pixelSize: Style.font.caption
+              color: Util.alpha(Commons.Color.popups.text, 0.62)
+              Layout.fillWidth: true
+              wrapMode: Text.WordWrap
+            }
+
+            // Per-island identity, placement, style actions & widget assignment card.
+            // Every section below edits the currently selected island directly.
+            BorderSurface {
+              visible: !root.editingAll
+              Layout.fillWidth: true
+              implicitHeight: islandCardCol.implicitHeight + Style.space(20)
+              radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(8)) : Style.space(4)
+              color: Util.alpha(Commons.Color.popups.text, 0.04)
+              borderSpec: Border.flat(Util.alpha(Commons.Color.accent, 0.45), 1)
+
+              ColumnLayout {
+                id: islandCardCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: Style.space(10)
+                spacing: Style.space(8)
+
+                RowLayout {
+                  Layout.fillWidth: true
+                  spacing: Style.space(6)
+
+                  ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: Style.space(1)
+
+                    PlainText {
+                      text: strings.t("islandScopeOne").arg(root.activeCfg.islandName || strings.t("islandMain"))
+                      font.bold: true
+                      elide: Text.ElideRight
+                      Layout.fillWidth: true
+                    }
+
+                    PlainText {
+                      readonly property bool hasCustomVis: String(root.activeCfg.visibilityOverride || "inherit") !== "inherit"
+                      readonly property int styleCnt: root.activeCfg.overrideCount || 0
+                      text: styleCnt > 0 && hasCustomVis
+                        ? (strings.t("islandBehaviorCustom") + " · " + strings.t("islandOverridesCount").arg(styleCnt))
+                        : (styleCnt > 0
+                          ? strings.t("islandOverridesCount").arg(styleCnt)
+                          : (hasCustomVis ? strings.t("islandBehaviorCustom") : strings.t("islandInheriting")))
+                      font.pixelSize: Style.font.caption
+                      color: (styleCnt > 0 || hasCustomVis)
+                        ? Commons.Color.accent
+                        : Util.alpha(Commons.Color.popups.text, 0.58)
+                    }
+                  }
+
+                  Button {
+                    visible: (root.activeCfg.overrideCount || 0) > 0
+                    text: strings.t("islandResetStyle")
+                    bordered: true
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.resetSelectedIslandStyle()
+                  }
+
+                  Button {
+                    visible: root.editingExtraIsland
+                    text: strings.t("islandDelete")
+                    tooltipText: strings.t("islandDeleteHint")
+                    bordered: true
+                    foreground: Commons.Color.urgent
+                    accent: Commons.Color.urgent
+                    fontSize: Style.font.caption
+                    onClicked: root.deleteSelectedIsland()
+                  }
+                }
+
+                RowLayout {
+                  visible: root.copyStyleSources.length > 0
+                  Layout.fillWidth: true
+                  spacing: Style.space(6)
+
+                  PlainText {
+                    text: strings.t("islandCopyStyleFrom") + ":"
+                    font.pixelSize: Style.font.caption
+                    color: Util.alpha(Commons.Color.popups.text, 0.72)
+                  }
+
+                  Flow {
+                    Layout.fillWidth: true
+                    spacing: Style.space(5)
+
+                    Repeater {
+                      model: root.copyStyleSources
+
+                      Button {
+                        required property var modelData
+                        text: modelData.name
+                        bordered: true
+                        foreground: Commons.Color.popups.text
+                        accent: Commons.Color.accent
+                        fontSize: Style.font.caption
+                        onClicked: root.copyStyleFrom(modelData.id)
+                      }
+                    }
+                  }
+                }
+
+                RowLayout {
+                  Layout.fillWidth: true
+                  spacing: Style.space(8)
+
+                  PlainText {
+                    text: strings.t("islandName")
+                    font.pixelSize: Style.font.caption
+                    color: Util.alpha(Commons.Color.popups.text, 0.72)
+                  }
+
+                  TextField {
+                    id: islandNameInput
+                    Layout.fillWidth: true
+                    placeholderText: root.editingMain ? strings.t("islandNameMainPlaceholder") : strings.t("islandNamePlaceholder")
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    Component.onCompleted: text = root.activeCfg.islandName || ""
+                    onAccepted: {
+                      if (!root.editingAll) root.patchActivePlacement({ name: text })
+                    }
+                    onEditingFinished: {
+                      if (!root.editingAll && text !== (root.activeCfg.islandName || "")) {
+                        root.patchActivePlacement({ name: text })
+                      }
+                    }
+
+                    Connections {
+                      target: root
+                      function onActiveCfgChanged() {
+                        const targetName = root.activeCfg.islandName || ""
+                        if (!islandNameInput.activeFocus && islandNameInput.text !== targetName) {
+                          islandNameInput.text = targetName
+                        }
+                      }
+                    }
+                  }
+                }
+
+                ColumnLayout {
+                  visible: root.editingExtraIsland || (root.editingMain && root.hasExtraIslands)
+                  Layout.fillWidth: true
+                  spacing: Style.space(5)
+
+                  PlainText {
+                    text: strings.t("islandWidgets")
+                    font.pixelSize: Style.font.caption
+                    color: Util.alpha(Commons.Color.popups.text, 0.72)
+                  }
+
+                  Flow {
+                    Layout.fillWidth: true
+                    spacing: Style.space(5)
+
+                    Repeater {
+                      model: root.shellLayoutWidgets
+
+                      Button {
+                        required property var modelData
+                        readonly property string ownerId: ConfigStore.ownerIslandOfWidget(root.cfg, modelData.stableId)
+                        readonly property bool onThisIsland: ownerId === root.selectedIslandId
+                        readonly property var otherIsland: (!onThisIsland && ownerId !== "main") ? ConfigStore.findIsland(root.cfg, ownerId) : null
+                        text: otherIsland
+                          ? (root.friendlyWidgetLabel(modelData) + " (" + otherIsland.name + ")")
+                          : root.friendlyWidgetLabel(modelData)
+                        bordered: true
+                        selected: onThisIsland
+                        foreground: Commons.Color.popups.text
+                        accent: Commons.Color.accent
+                        fontSize: Style.font.caption
+                        onClicked: root.toggleWidgetOnSelectedIsland(modelData.stableId)
+                      }
+                    }
+
+                    Button {
+                      visible: root.cfg.dockEnabled
+                      readonly property bool dockOnThisIsland: root.cfg.dockIslandId === root.selectedIslandId
+                      readonly property var dockOtherIsland: (!dockOnThisIsland && root.cfg.dockIslandId !== "main")
+                        ? ConfigStore.findIsland(root.cfg, root.cfg.dockIslandId)
+                        : null
+                      text: dockOtherIsland
+                        ? (strings.t("islandAppDockChip") + " (" + dockOtherIsland.name + ")")
+                        : strings.t("islandAppDockChip")
+                      bordered: true
+                      selected: dockOnThisIsland
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      fontSize: Style.font.caption
+                      onClicked: {
+                        if (root.editingMain) {
+                          if (!dockOnThisIsland) root.setDockIsland("main")
+                        } else {
+                          root.setDockIsland(dockOnThisIsland ? "main" : root.selectedIslandId)
+                        }
+                      }
+                    }
+                  }
+
+                  PlainText {
+                    text: root.editingMain ? strings.t("islandWidgetsHintMain") : strings.t("islandWidgetsHint")
+                    font.pixelSize: Style.font.caption
+                    color: Util.alpha(Commons.Color.popups.text, 0.56)
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                  }
+                }
+              }
+            }
+
+            // === Quick Preview Action (scoped to active island or all islands) ===
             Button {
               Layout.fillWidth: true
-              text: strings.t("testAnimation")
+              text: root.editingAll
+                ? strings.t("testAnimation")
+                : strings.t("testAnimationIsland").arg(root.activeCfg.islandName || strings.t("islandMain"))
               bordered: true
               foreground: Commons.Color.popups.text
               accent: Commons.Color.accent
@@ -1140,10 +1826,8 @@ Item {
             PanelSeparator { Layout.fillWidth: true }
 
             // === 1. Visibility, Animation & Shortcut ===
-            PanelSectionHeader {
-              Layout.fillWidth: true
+            ScopedSectionHeader {
               text: strings.t("section.visibility")
-              foreground: Commons.Color.popups.text
             }
 
             ColumnLayout {
@@ -1153,19 +1837,38 @@ Item {
               PlainText { text: strings.t("visibilityMode") }
 
               ButtonGroup {
+                visible: root.editingAll
                 value: root.cfg.visibilityMode
                 foreground: Commons.Color.popups.text
                 accent: Commons.Color.accent
                 options: [
-                  { value: "manual", label: strings.t("visibilityMode.manual") },
-                  { value: "hover", label: strings.t("visibilityMode.hover") },
-                  { value: "timed", label: strings.t("visibilityMode.timed") }
+                  { value: "always", label: strings.t("islandVisibility.always") },
+                  { value: "manual", label: strings.t("islandVisibility.manual") },
+                  { value: "hover", label: strings.t("islandVisibility.hover") },
+                  { value: "timed", label: strings.t("islandVisibility.timed") }
                 ]
-                onChanged: function(val) { root.setVisibilityMode(val) }
+                onChanged: function(val) { root.setSelectedIslandVisibility(val) }
+              }
+
+              ButtonGroup {
+                visible: !root.editingAll
+                value: root.activeCfg.visibilityOverride || "inherit"
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                options: [
+                  { value: "inherit", label: strings.t("islandVisibility.inherit") },
+                  { value: "always", label: strings.t("islandVisibility.always") },
+                  { value: "manual", label: strings.t("islandVisibility.manual") },
+                  { value: "hover", label: strings.t("islandVisibility.hover") },
+                  { value: "timed", label: strings.t("islandVisibility.timed") }
+                ]
+                onChanged: function(val) { root.setSelectedIslandVisibility(val) }
               }
 
               PlainText {
-                text: strings.t("visibilityHint." + root.cfg.visibilityMode)
+                text: (!root.editingAll && String(root.activeCfg.visibilityOverride || "inherit") === "inherit")
+                  ? strings.t("visibilityHint.synced").arg(strings.t("visibilityMode." + root.cfg.visibilityMode))
+                  : strings.t("visibilityHint." + root.activeEffectiveVisibilityMode)
                 font.pixelSize: Style.font.caption
                 color: Util.alpha(Commons.Color.popups.text, 0.62)
                 Layout.fillWidth: true
@@ -1174,33 +1877,35 @@ Item {
             }
 
             SliderRow {
-              visible: root.cfg.visibilityMode === "hover" || root.cfg.visibilityMode === "timed"
+              visible: root.activeEffectiveVisibilityMode === "hover" || root.activeEffectiveVisibilityMode === "timed"
               label: strings.t("autoHideDelay")
-              valueText: Commons.I18n.formatNumber(root.cfg.autoHideDelay, 2) + " s"
-              value: root.cfg.autoHideDelay
+              valueText: Commons.I18n.formatNumber(root.activeCfg.autoHideDelay, 2) + " s"
+              value: root.activeCfg.autoHideDelay
               minimum: 0.0
               maximum: 30.0
               hardMinimum: 0.0
               hardMaximum: 300.0
               step: 0.25
-              onValueEdited: function(v) { root.patchConfig({ autoHideDelay: Math.round(v * 100) / 100 }) }
+              resetText: root.activeHasCustomAutoHideDelay ? strings.t("autoHideDelayReset") : ""
+              onValueEdited: function(v) { root.patchActiveStyle({ autoHideDelay: Math.round(v * 100) / 100 }) }
+              onResetClicked: root.patchActiveStyle({ autoHideDelay: null })
             }
 
             ToggleRow {
               label: strings.t("slideAnimation")
-              checked: root.cfg.slideAnimation
-              onToggled: root.patchConfig({ slideAnimation: !root.cfg.slideAnimation })
+              checked: root.activeCfg.slideAnimation
+              onToggled: root.patchActiveStyle({ slideAnimation: !root.activeCfg.slideAnimation })
             }
 
             ColumnLayout {
-              visible: root.cfg.slideAnimation
+              visible: root.activeCfg.slideAnimation
               Layout.fillWidth: true
               spacing: Style.space(6)
 
               PlainText { text: strings.t("slideDirection") }
 
               ButtonGroup {
-                value: root.cfg.slideDirection
+                value: root.activeCfg.slideDirection
                 foreground: Commons.Color.popups.text
                 accent: Commons.Color.accent
                 options: [
@@ -1210,148 +1915,188 @@ Item {
                   { value: "left", label: "←", tooltip: strings.t("slideDirection.left") },
                   { value: "right", label: "→", tooltip: strings.t("slideDirection.right") }
                 ]
-                onChanged: function(val) { root.patchConfig({ slideDirection: val }) }
+                onChanged: function(val) { root.patchActiveStyle({ slideDirection: val }) }
               }
             }
 
             SliderRow {
-              visible: root.cfg.slideAnimation
+              visible: root.activeCfg.slideAnimation
               label: strings.t("slideDuration")
-              valueText: Commons.I18n.formatNumber(root.cfg.slideDuration, 2) + " ms"
-              value: root.cfg.slideDuration
+              valueText: Commons.I18n.formatNumber(root.activeCfg.slideDuration, 2) + " ms"
+              value: root.activeCfg.slideDuration
               minimum: 0.0
               maximum: 800.0
               hardMinimum: 0.0
               hardMaximum: 2000.0
               step: 10.0
-              onValueEdited: function(v) { root.patchConfig({ slideDuration: Math.round(v * 100) / 100 }) }
+              onValueEdited: function(v) { root.patchActiveStyle({ slideDuration: Math.round(v * 100) / 100 }) }
             }
 
             ToggleRow {
-              visible: root.cfg.slideAnimation
+              visible: root.activeCfg.slideAnimation
               label: strings.t("fadeOnHide")
-              checked: root.cfg.fadeOnHide
-              onToggled: root.patchConfig({ fadeOnHide: !root.cfg.fadeOnHide })
+              checked: root.activeCfg.fadeOnHide
+              onToggled: root.patchActiveStyle({ fadeOnHide: !root.activeCfg.fadeOnHide })
             }
 
-            RowLayout {
+            // Per-scope shortcut editor: global toggle under All Islands, or a
+            // dedicated per-island Hyprland shortcut under Main / Island 2 / etc.
+            ColumnLayout {
               Layout.fillWidth: true
-              spacing: Style.space(8)
+              spacing: Style.space(10)
 
-              PlainText {
-                text: strings.t("shortcutCurrent") + ":"
-                color: Util.alpha(Commons.Color.popups.text, 0.72)
-              }
-              PlainText {
-                text: root.detectedShortcut || strings.t("shortcutDefault")
-                font.bold: true
-                color: Commons.Color.accent
+              RowLayout {
                 Layout.fillWidth: true
-                elide: Text.ElideRight
-              }
-            }
+                spacing: Style.space(8)
 
-            Flow {
-              Layout.fillWidth: true
-              spacing: Style.space(6)
-
-              Repeater {
-                model: ShortcutHelper.PRESETS
-                delegate: Button {
-                  required property string modelData
-                  text: modelData
+                PlainText {
+                  text: (root.editingAll ? strings.t("shortcutCurrent") : strings.t("shortcutIslandCurrent")) + ":"
+                  color: Util.alpha(Commons.Color.popups.text, 0.72)
+                }
+                PlainText {
+                  text: root.editingAll
+                    ? (root.detectedShortcut
+                      ? root.detectedShortcut
+                      : (root.defaultShortcutActive ? strings.t("shortcutDefault") : strings.t("shortcutUnbound")))
+                    : (root.activeDetectedShortcut.length > 0
+                      ? root.activeDetectedShortcut
+                      : (root.effectiveGlobalShortcut.length > 0
+                        ? strings.t("shortcutIslandUsesGlobal").arg(root.effectiveGlobalShortcut)
+                        : strings.t("shortcutIslandNoGlobal")))
+                  font.bold: root.editingAll || root.activeDetectedShortcut.length > 0
+                  color: root.editingAll
+                    ? ((root.detectedShortcut || root.defaultShortcutActive) ? Commons.Color.accent : Commons.Color.urgent)
+                    : (root.activeDetectedShortcut.length > 0
+                      ? Commons.Color.accent
+                      : (root.effectiveGlobalShortcut.length > 0
+                        ? Util.alpha(Commons.Color.popups.text, 0.62)
+                        : Commons.Color.urgent))
+                  Layout.fillWidth: true
+                  elide: Text.ElideRight
+                }
+                Button {
+                  visible: !root.editingAll && root.activeDetectedShortcut.length > 0
+                  text: strings.t("shortcutClear")
                   bordered: true
-                  selected: root.shortcutDraft === modelData
                   foreground: Commons.Color.popups.text
                   accent: Commons.Color.accent
                   fontSize: Style.font.caption
                   onClicked: {
                     root.recordingShortcut = false
-                    root.shortcutDraft = modelData
+                    root.clearIslandShortcut(root.selectedIslandId, false)
                   }
                 }
               }
-            }
 
-            RowLayout {
-              Layout.fillWidth: true
-              spacing: Style.space(6)
-
-              TextField {
-                id: shortcutInput
+              Flow {
                 Layout.fillWidth: true
-                text: root.shortcutDraft
-                placeholderText: strings.t("shortcutPlaceholder")
-                foreground: Commons.Color.popups.text
-                accent: Commons.Color.accent
-                onTextEdited: {
-                  root.recordingShortcut = false
-                  root.shortcutDraft = text
-                }
-                onAccepted: root.applyShortcut(text)
-              }
+                spacing: Style.space(6)
 
-              Button {
-                text: root.recordingShortcut ? strings.t("shortcutRecording") : strings.t("shortcutRecord")
-                bordered: true
-                selected: root.recordingShortcut
-                foreground: Commons.Color.popups.text
-                accent: Commons.Color.accent
-                onClicked: {
-                  root.recordingShortcut = !root.recordingShortcut
-                  if (root.recordingShortcut) keyScope.forceActiveFocus()
+                Repeater {
+                  model: root.activeShortcutPresets
+                  delegate: Button {
+                    required property string modelData
+                    text: modelData
+                    bordered: true
+                    selected: root.shortcutDraft === modelData
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: {
+                      root.recordingShortcut = false
+                      root.shortcutDraft = modelData
+                    }
+                  }
                 }
               }
 
-              Button {
-                text: root.applyingShortcut ? strings.t("shortcutSaving") : strings.t("shortcutApply")
-                bordered: true
-                selected: true
-                foreground: Commons.Color.popups.text
-                accent: Commons.Color.accent
-                onClicked: {
-                  root.recordingShortcut = false
-                  root.applyShortcut(shortcutInput.text)
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+
+                TextField {
+                  id: shortcutInput
+                  Layout.fillWidth: true
+                  text: root.shortcutDraft
+                  placeholderText: root.editingAll ? strings.t("shortcutPlaceholder") : strings.t("shortcutIslandPlaceholder")
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  onTextEdited: {
+                    root.recordingShortcut = false
+                    root.shortcutDraft = text
+                  }
+                  onAccepted: root.applyShortcut(text)
+                }
+
+                Button {
+                  text: root.recordingShortcut ? strings.t("shortcutRecording") : strings.t("shortcutRecord")
+                  bordered: true
+                  selected: root.recordingShortcut
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  onClicked: {
+                    root.recordingShortcut = !root.recordingShortcut
+                    if (root.recordingShortcut) keyScope.forceActiveFocus()
+                  }
+                }
+
+                Button {
+                  text: root.applyingShortcut ? strings.t("shortcutSaving") : strings.t("shortcutApply")
+                  bordered: true
+                  selected: true
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  onClicked: {
+                    root.recordingShortcut = false
+                    root.applyShortcut(shortcutInput.text)
+                  }
                 }
               }
-            }
 
-            PlainText {
-              visible: root.shortcutStatus.length > 0
-              text: root.shortcutStatus
-              font.pixelSize: Style.font.caption
-              color: root.shortcutStatusError ? Commons.Color.urgent : Commons.Color.accent
-              Layout.fillWidth: true
-              wrapMode: Text.WordWrap
-            }
+              PlainText {
+                visible: root.shortcutConflictOwner.length > 0
+                text: strings.t("shortcutConflict").arg(root.shortcutConflictOwner)
+                font.pixelSize: Style.font.caption
+                color: Commons.Color.urgent
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+              }
 
-            PlainText {
-              text: strings.t("shortcutBackupNote")
-              font.pixelSize: Style.font.caption
-              color: Util.alpha(Commons.Color.popups.text, 0.54)
-              Layout.fillWidth: true
-              wrapMode: Text.WordWrap
+              PlainText {
+                visible: root.shortcutStatus.length > 0
+                text: root.shortcutStatus
+                font.pixelSize: Style.font.caption
+                color: root.shortcutStatusError ? Commons.Color.urgent : Commons.Color.accent
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+              }
+
+              PlainText {
+                text: strings.t("shortcutBackupNote")
+                font.pixelSize: Style.font.caption
+                color: Util.alpha(Commons.Color.popups.text, 0.54)
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+              }
             }
 
             PanelSeparator { Layout.fillWidth: true }
 
             // === 2. Bar Geometry ===
-            PanelSectionHeader {
-              Layout.fillWidth: true
+            ScopedSectionHeader {
               text: strings.t("section.geometry")
-              foreground: Commons.Color.popups.text
             }
 
             SliderRow {
               label: strings.t("height")
-              valueText: Commons.I18n.formatNumber(root.cfg.heightPercent, 2) + "% · " + Commons.I18n.formatNumber(root.resolvedBarThicknessPx) + " px"
-              value: root.cfg.heightPercent
+              valueText: Commons.I18n.formatNumber(root.activeCfg.heightPercent, 2) + "% · " + Commons.I18n.formatNumber(root.resolvedBarThicknessPx) + " px"
+              value: root.activeCfg.heightPercent
               minimum: 1.5
               maximum: 15.0
               hardMinimum: 0.0
               hardMaximum: 40.0
               step: 0.1
-              onValueEdited: function(v) { root.patchConfig({ heightPercent: Math.round(v * 100) / 100 }) }
+              onValueEdited: function(v) { root.patchActiveStyle({ heightPercent: Math.round(v * 100) / 100 }) }
             }
 
             ColumnLayout {
@@ -1369,53 +2114,53 @@ Item {
                 SliderRow {
                   compact: true
                   label: strings.t("offset.top")
-                  valueText: Commons.I18n.formatNumber(root.cfg.offsetTopPercent, 2) + "%"
-                  value: root.cfg.offsetTopPercent
+                  valueText: Commons.I18n.formatNumber(root.activeCfg.offsetTopPercent, 2) + "%"
+                  value: root.activeCfg.offsetTopPercent
                   minimum: 0.0
                   maximum: 100.0
                   hardMinimum: 0.0
                   hardMaximum: 100.0
                   step: 0.25
-                  onValueEdited: function(v) { root.patchConfig({ offsetTopPercent: Math.round(v * 100) / 100 }) }
+                  onValueEdited: function(v) { root.patchActivePlacement({ offsetTopPercent: Math.round(v * 100) / 100 }) }
                 }
 
                 SliderRow {
                   compact: true
                   label: strings.t("offset.bottom")
-                  valueText: Commons.I18n.formatNumber(root.cfg.offsetBottomPercent, 2) + "%"
-                  value: root.cfg.offsetBottomPercent
+                  valueText: Commons.I18n.formatNumber(root.activeCfg.offsetBottomPercent, 2) + "%"
+                  value: root.activeCfg.offsetBottomPercent
                   minimum: 0.0
                   maximum: 100.0
                   hardMinimum: 0.0
                   hardMaximum: 100.0
                   step: 0.25
-                  onValueEdited: function(v) { root.patchConfig({ offsetBottomPercent: Math.round(v * 100) / 100 }) }
+                  onValueEdited: function(v) { root.patchActivePlacement({ offsetBottomPercent: Math.round(v * 100) / 100 }) }
                 }
 
                 SliderRow {
                   compact: true
                   label: strings.t("offset.left")
-                  valueText: Commons.I18n.formatNumber(root.cfg.offsetLeftPercent, 2) + "%"
-                  value: root.cfg.offsetLeftPercent
+                  valueText: Commons.I18n.formatNumber(root.activeCfg.offsetLeftPercent, 2) + "%"
+                  value: root.activeCfg.offsetLeftPercent
                   minimum: 0.0
                   maximum: 100.0
                   hardMinimum: 0.0
                   hardMaximum: 100.0
                   step: 0.25
-                  onValueEdited: function(v) { root.patchConfig({ offsetLeftPercent: Math.round(v * 100) / 100 }) }
+                  onValueEdited: function(v) { root.patchActivePlacement({ offsetLeftPercent: Math.round(v * 100) / 100 }) }
                 }
 
                 SliderRow {
                   compact: true
                   label: strings.t("offset.right")
-                  valueText: Commons.I18n.formatNumber(root.cfg.offsetRightPercent, 2) + "%"
-                  value: root.cfg.offsetRightPercent
+                  valueText: Commons.I18n.formatNumber(root.activeCfg.offsetRightPercent, 2) + "%"
+                  value: root.activeCfg.offsetRightPercent
                   minimum: 0.0
                   maximum: 100.0
                   hardMinimum: 0.0
                   hardMaximum: 100.0
                   step: 0.25
-                  onValueEdited: function(v) { root.patchConfig({ offsetRightPercent: Math.round(v * 100) / 100 }) }
+                  onValueEdited: function(v) { root.patchActivePlacement({ offsetRightPercent: Math.round(v * 100) / 100 }) }
                 }
               }
             }
@@ -1427,28 +2172,28 @@ Item {
               PlainText { text: strings.t("lengthMode") }
 
               ButtonGroup {
-                value: root.cfg.lengthMode
+                value: root.activeCfg.lengthMode
                 foreground: Commons.Color.popups.text
                 accent: Commons.Color.accent
                 options: [
                   { value: "auto", label: strings.t("lengthMode.auto") },
                   { value: "fixed", label: strings.t("lengthMode.fixed") }
                 ]
-                onChanged: function(val) { root.patchConfig({ lengthMode: val }) }
+                onChanged: function(val) { root.patchActivePlacement({ lengthMode: val }) }
               }
             }
 
             SliderRow {
-              visible: root.cfg.lengthMode === "fixed"
+              visible: root.activeCfg.lengthMode === "fixed"
               label: strings.t("lengthPercent")
-              valueText: Commons.I18n.formatNumber(root.cfg.lengthPercent, 2) + "%"
-              value: root.cfg.lengthPercent
+              valueText: Commons.I18n.formatNumber(root.activeCfg.lengthPercent, 2) + "%"
+              value: root.activeCfg.lengthPercent
               minimum: 0.0
               maximum: 100.0
               hardMinimum: 0.0
               hardMaximum: 100.0
               step: 1.0
-              onValueEdited: function(v) { root.patchConfig({ lengthPercent: Math.round(v * 100) / 100 }) }
+              onValueEdited: function(v) { root.patchActivePlacement({ lengthPercent: Math.round(v * 100) / 100 }) }
             }
 
             ColumnLayout {
@@ -1458,24 +2203,44 @@ Item {
               PlainText { text: strings.t("barAlignment") }
 
               ButtonGroup {
-                value: root.cfg.barAlignment
+                value: root.activeCfg.barAlignment
                 foreground: Commons.Color.popups.text
                 accent: Commons.Color.accent
                 options: [
-                  { value: "start", label: root.barVertical ? strings.t("barAlignment.top") : strings.t("barAlignment.left") },
+                  { value: "start", label: root.activeBarVertical ? strings.t("barAlignment.top") : strings.t("barAlignment.left") },
                   { value: "center", label: strings.t("barAlignment.center") },
-                  { value: "end", label: root.barVertical ? strings.t("barAlignment.bottom") : strings.t("barAlignment.right") }
+                  { value: "end", label: root.activeBarVertical ? strings.t("barAlignment.bottom") : strings.t("barAlignment.right") }
                 ]
-                onChanged: function(val) { root.patchConfig({ barAlignment: val }) }
+                onChanged: function(val) { root.patchActivePlacement({ barAlignment: val }) }
+              }
+            }
+
+            ColumnLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+
+              PlainText { text: strings.t("islandEdge") }
+
+              ButtonGroup {
+                value: root.activeBarPosition
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                options: [
+                  { value: "top", label: strings.t("offset.top") },
+                  { value: "bottom", label: strings.t("offset.bottom") },
+                  { value: "left", label: strings.t("offset.left") },
+                  { value: "right", label: strings.t("offset.right") }
+                ]
+                onChanged: function(val) { root.patchActivePlacement({ position: val }) }
               }
             }
 
             SliderRow {
               label: strings.t("cornerRadius")
               valueText: root.allCornerRadiiEqual
-                ? Commons.I18n.formatNumber(root.cfg.cornerTopLeftRadiusPercent, 2) + "%"
+                ? Commons.I18n.formatNumber(root.activeCfg.cornerTopLeftRadiusPercent, 2) + "%"
                 : strings.t("cornerRadiusCustom")
-              value: root.allCornerRadiiEqual ? root.cfg.cornerTopLeftRadiusPercent : root.cfg.cornerRadiusPercent
+              value: root.allCornerRadiiEqual ? root.activeCfg.cornerTopLeftRadiusPercent : root.activeCfg.cornerRadiusPercent
               minimum: 0.0
               maximum: 100.0
               hardMinimum: 0.0
@@ -1483,7 +2248,7 @@ Item {
               step: 1.0
               onValueEdited: function(v) {
                 var r = Math.round(v * 100) / 100
-                root.patchConfig({
+                root.patchActiveStyle({
                   cornerRadiusPercent: r,
                   cornerTopLeftRadiusPercent: r,
                   cornerTopRightRadiusPercent: r,
@@ -1508,81 +2273,82 @@ Item {
                 CornerControlCell {
                   corner: "topLeft"
                   cornerLabel: strings.t("corner.topLeft")
-                  mode: root.cfg.cornerTopLeft
-                  radiusPercent: root.cfg.cornerTopLeftRadiusPercent
-                  verticalBar: root.barVertical
-                  onCycleNext: root.patchConfig({ cornerTopLeft: ConfigStore.nextCornerMode(root.cfg.cornerTopLeft) })
-                  onCyclePrev: root.patchConfig({ cornerTopLeft: ConfigStore.prevCornerMode(root.cfg.cornerTopLeft) })
-                  onRadiusEdited: function(v) { root.patchConfig({ cornerTopLeftRadiusPercent: v }) }
+                  mode: root.activeCfg.cornerTopLeft
+                  radiusPercent: root.activeCfg.cornerTopLeftRadiusPercent
+                  verticalBar: root.activeBarVertical
+                  onCycleNext: root.patchActiveStyle({ cornerTopLeft: ConfigStore.nextCornerMode(root.activeCfg.cornerTopLeft) })
+                  onCyclePrev: root.patchActiveStyle({ cornerTopLeft: ConfigStore.prevCornerMode(root.activeCfg.cornerTopLeft) })
+                  onRadiusEdited: function(v) { root.patchActiveStyle({ cornerTopLeftRadiusPercent: v }) }
                 }
 
                 CornerControlCell {
                   corner: "topRight"
                   cornerLabel: strings.t("corner.topRight")
-                  mode: root.cfg.cornerTopRight
-                  radiusPercent: root.cfg.cornerTopRightRadiusPercent
-                  verticalBar: root.barVertical
-                  onCycleNext: root.patchConfig({ cornerTopRight: ConfigStore.nextCornerMode(root.cfg.cornerTopRight) })
-                  onCyclePrev: root.patchConfig({ cornerTopRight: ConfigStore.prevCornerMode(root.cfg.cornerTopRight) })
-                  onRadiusEdited: function(v) { root.patchConfig({ cornerTopRightRadiusPercent: v }) }
+                  mode: root.activeCfg.cornerTopRight
+                  radiusPercent: root.activeCfg.cornerTopRightRadiusPercent
+                  verticalBar: root.activeBarVertical
+                  onCycleNext: root.patchActiveStyle({ cornerTopRight: ConfigStore.nextCornerMode(root.activeCfg.cornerTopRight) })
+                  onCyclePrev: root.patchActiveStyle({ cornerTopRight: ConfigStore.prevCornerMode(root.activeCfg.cornerTopRight) })
+                  onRadiusEdited: function(v) { root.patchActiveStyle({ cornerTopRightRadiusPercent: v }) }
                 }
 
                 CornerControlCell {
                   corner: "bottomLeft"
                   cornerLabel: strings.t("corner.bottomLeft")
-                  mode: root.cfg.cornerBottomLeft
-                  radiusPercent: root.cfg.cornerBottomLeftRadiusPercent
-                  verticalBar: root.barVertical
-                  onCycleNext: root.patchConfig({ cornerBottomLeft: ConfigStore.nextCornerMode(root.cfg.cornerBottomLeft) })
-                  onCyclePrev: root.patchConfig({ cornerBottomLeft: ConfigStore.prevCornerMode(root.cfg.cornerBottomLeft) })
-                  onRadiusEdited: function(v) { root.patchConfig({ cornerBottomLeftRadiusPercent: v }) }
+                  mode: root.activeCfg.cornerBottomLeft
+                  radiusPercent: root.activeCfg.cornerBottomLeftRadiusPercent
+                  verticalBar: root.activeBarVertical
+                  onCycleNext: root.patchActiveStyle({ cornerBottomLeft: ConfigStore.nextCornerMode(root.activeCfg.cornerBottomLeft) })
+                  onCyclePrev: root.patchActiveStyle({ cornerBottomLeft: ConfigStore.prevCornerMode(root.activeCfg.cornerBottomLeft) })
+                  onRadiusEdited: function(v) { root.patchActiveStyle({ cornerBottomLeftRadiusPercent: v }) }
                 }
 
                 CornerControlCell {
                   corner: "bottomRight"
                   cornerLabel: strings.t("corner.bottomRight")
-                  mode: root.cfg.cornerBottomRight
-                  radiusPercent: root.cfg.cornerBottomRightRadiusPercent
-                  verticalBar: root.barVertical
-                  onCycleNext: root.patchConfig({ cornerBottomRight: ConfigStore.nextCornerMode(root.cfg.cornerBottomRight) })
-                  onCyclePrev: root.patchConfig({ cornerBottomRight: ConfigStore.prevCornerMode(root.cfg.cornerBottomRight) })
-                  onRadiusEdited: function(v) { root.patchConfig({ cornerBottomRightRadiusPercent: v }) }
+                  mode: root.activeCfg.cornerBottomRight
+                  radiusPercent: root.activeCfg.cornerBottomRightRadiusPercent
+                  verticalBar: root.activeBarVertical
+                  onCycleNext: root.patchActiveStyle({ cornerBottomRight: ConfigStore.nextCornerMode(root.activeCfg.cornerBottomRight) })
+                  onCyclePrev: root.patchActiveStyle({ cornerBottomRight: ConfigStore.prevCornerMode(root.activeCfg.cornerBottomRight) })
+                  onRadiusEdited: function(v) { root.patchActiveStyle({ cornerBottomRightRadiusPercent: v }) }
                 }
               }
             }
 
             SliderRow {
               label: strings.t("sectionGap")
-              valueText: Commons.I18n.formatNumber(root.cfg.sectionGapPercent, 2) + "% · " + Commons.I18n.formatNumber(root.resolvedSectionGapPx) + " px"
-              value: root.cfg.sectionGapPercent
+              valueText: Commons.I18n.formatNumber(root.activeCfg.sectionGapPercent, 2) + "% · " + Commons.I18n.formatNumber(root.resolvedSectionGapPx) + " px"
+              value: root.activeCfg.sectionGapPercent
               minimum: 0.0
               maximum: 200.0
               hardMinimum: 0.0
               hardMaximum: 500.0
               step: 1.0
-              onValueEdited: function(v) { root.patchConfig({ sectionGapPercent: Math.round(v * 100) / 100 }) }
+              onValueEdited: function(v) { root.patchActiveStyle({ sectionGapPercent: Math.round(v * 100) / 100 }) }
             }
 
             SliderRow {
               label: strings.t("endPadding")
-              valueText: Commons.I18n.formatNumber(root.cfg.endPaddingPercent, 2) + "% · " + Commons.I18n.formatNumber(root.resolvedEndPaddingPx) + " px"
-              value: root.cfg.endPaddingPercent
+              valueText: Commons.I18n.formatNumber(root.activeCfg.endPaddingPercent, 2) + "% · " + Commons.I18n.formatNumber(root.resolvedEndPaddingPx) + " px"
+              value: root.activeCfg.endPaddingPercent
               minimum: 0.0
               maximum: 150.0
               hardMinimum: 0.0
               hardMaximum: 400.0
               step: 1.0
-              onValueEdited: function(v) { root.patchConfig({ endPaddingPercent: Math.round(v * 100) / 100 }) }
+              onValueEdited: function(v) { root.patchActiveStyle({ endPaddingPercent: Math.round(v * 100) / 100 }) }
             }
 
             ToggleRow {
               label: strings.t("reserveSpace")
               hint: strings.t("reserveSpaceHint")
-              checked: root.cfg.reserveSpace
-              onToggled: root.patchConfig({ reserveSpace: !root.cfg.reserveSpace })
+              checked: root.activeCfg.reserveSpace
+              onToggled: root.patchActiveStyle({ reserveSpace: !root.activeCfg.reserveSpace })
             }
 
             ToggleRow {
+              visible: root.editingAll
               label: strings.t("showSettingsButton")
               checked: root.settingsWidgetInBar
               onToggled: root.setSettingsWidgetInBar(!root.settingsWidgetInBar)
@@ -1591,42 +2357,97 @@ Item {
             PanelSeparator { Layout.fillWidth: true }
 
             // === 3. Bar Colors & Background ===
-            PanelSectionHeader {
-              Layout.fillWidth: true
+            ScopedSectionHeader {
               text: strings.t("section.background")
-              foreground: Commons.Color.popups.text
+            }
+
+            ColumnLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+
+              PlainText { text: strings.t("barLook") }
+
+              ButtonGroup {
+                value: root.editingAll
+                  ? (root.cfg.barLook || "inherit")
+                  : ((root.activeCfg.overriddenKeys && root.activeCfg.overriddenKeys.barLook) ? root.activeCfg.barLook : "inherit")
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                options: [
+                  { value: "inherit", label: root.editingAll ? strings.t("barLook.shell") : strings.t("barLook.inherit") },
+                  { value: "none", label: strings.t("barLook.none") },
+                  { value: "glassy", label: strings.t("barLook.glassy") },
+                  { value: "opaque", label: strings.t("barLook.opaque") }
+                ]
+                onChanged: function(val) {
+                  if (!root.editingAll && val === "inherit") {
+                    root.patchActiveStyle({ barLook: null })
+                  } else {
+                    root.patchActiveStyle({ barLook: val })
+                  }
+                }
+              }
             }
 
             ColorPickerField {
               label: strings.t("iconColor")
               placeholder: strings.t("iconColorPlaceholder")
-              colorValue: root.cfg.iconColor
+              colorValue: root.activeCfg.iconColor
               themeColor: Commons.Color.bar.text
               accentColor: Commons.Color.accent
               presets: ConfigStore.ACCENT_COLOR_PRESETS
-              onColorSelected: function(hex) { root.patchConfig({ iconColor: hex }) }
+              onColorSelected: function(hex) { root.patchActiveStyle({ iconColor: hex }) }
+            }
+
+            SliderRow {
+              label: strings.t("textWeight")
+              valueText: String(root.activeTextWeight) + " · " + strings.t("textWeight." + ConfigStore.textWeightName(root.activeTextWeight))
+              value: root.activeTextWeight
+              minimum: 100
+              maximum: 900
+              hardMinimum: 100
+              hardMaximum: 900
+              step: 100
+              integer: true
+              resetText: root.activeTextWeight !== 600 ? strings.t("textWeightReset") : ""
+              onValueEdited: function(v) { root.patchActiveStyle({ textWeight: ConfigStore.normalizeTextWeight(v, 600) }) }
+              onResetClicked: root.patchActiveStyle({ textWeight: 600 })
+            }
+
+            SliderRow {
+              label: strings.t("textShadow")
+              valueText: Commons.I18n.formatNumber(root.activeTextShadow, 2) + "%"
+              value: root.activeTextShadow
+              minimum: 0.0
+              maximum: 100.0
+              hardMinimum: 0.0
+              hardMaximum: 100.0
+              step: 5.0
+              resetText: root.activeTextShadow > 0 ? strings.t("textShadowReset") : ""
+              onValueEdited: function(v) { root.patchActiveStyle({ textShadow: Math.round(v * 100) / 100 }) }
+              onResetClicked: root.patchActiveStyle({ textShadow: 0 })
             }
 
             ColorPickerField {
-              colorValue: root.cfg.backgroundColor
+              colorValue: root.activeCfg.backgroundColor
               themeColor: Commons.Color.bar.background
               accentColor: Commons.Color.accent
               presets: ConfigStore.COLOR_PRESETS
-              onColorSelected: function(hex) { root.patchConfig({ backgroundColor: hex }) }
+              onColorSelected: function(hex) { root.patchActiveStyle({ backgroundColor: hex }) }
             }
 
             SliderRow {
               label: strings.t("backgroundOpacity")
-              valueText: root.cfg.backgroundOpacity < 0
+              valueText: root.activeCfg.backgroundOpacity < 0
                 ? strings.t("backgroundOpacityAuto").arg(Commons.I18n.formatNumber(root.autoBackgroundOpacity, 2))
-                : (Commons.I18n.formatNumber(root.cfg.backgroundOpacity, 2) + "%")
+                : (Commons.I18n.formatNumber(root.activeCfg.backgroundOpacity, 2) + "%")
               value: root.effectiveBackgroundOpacity
               minimum: 0.0
               maximum: 100.0
               step: 1.0
-              resetText: root.cfg.backgroundOpacity >= 0 ? strings.t("backgroundOpacityReset") : ""
-              onValueEdited: function(v) { root.patchConfig({ backgroundOpacity: Math.round(v * 100) / 100 }) }
-              onResetClicked: root.patchConfig({ backgroundOpacity: -1 })
+              resetText: root.activeCfg.backgroundOpacity >= 0 ? strings.t("backgroundOpacityReset") : ""
+              onValueEdited: function(v) { root.patchActiveStyle({ backgroundOpacity: Math.round(v * 100) / 100 }) }
+              onResetClicked: root.patchActiveStyle({ backgroundOpacity: -1 })
             }
 
             ColumnLayout {
@@ -1643,7 +2464,7 @@ Item {
                 }
 
                 PlainText {
-                  visible: root.cfg.backgroundImage.length > 0
+                  visible: root.activeCfg.backgroundImage.length > 0
                   text: strings.t("backgroundImageClear")
                   color: clearImgMouse.containsMouse ? Commons.Color.accent : Util.alpha(Commons.Color.popups.text, 0.56)
                   font.pixelSize: Style.font.caption
@@ -1657,7 +2478,7 @@ Item {
                     onWheel: function(wheel) { wheel.accepted = false }
                     onClicked: {
                       root.imagePickerError = ""
-                      root.patchConfig({ backgroundImage: "" })
+                      root.patchActiveStyle({ backgroundImage: "" })
                     }
                   }
                 }
@@ -1673,15 +2494,15 @@ Item {
                   placeholderText: strings.t("backgroundImagePlaceholder")
                   foreground: Commons.Color.popups.text
                   accent: Commons.Color.accent
-                  Component.onCompleted: text = root.cfg.backgroundImage
+                  Component.onCompleted: text = root.activeCfg.backgroundImage
                   onAccepted: root.commitBackgroundImagePath(text)
                   onEditingFinished: root.commitBackgroundImagePath(text)
 
                   Connections {
                     target: root
-                    function onCfgChanged() {
-                      if (!imagePathField.activeFocus && imagePathField.text !== root.cfg.backgroundImage) {
-                        imagePathField.text = root.cfg.backgroundImage
+                    function onActiveCfgChanged() {
+                      if (!imagePathField.activeFocus && imagePathField.text !== root.activeCfg.backgroundImage) {
+                        imagePathField.text = root.activeCfg.backgroundImage
                       }
                     }
                   }
@@ -1705,19 +2526,19 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: Style.space(40)
                 property int previewStatus: Image.Null
-                readonly property var previewRadii: ConfigStore.resolveCornerRadii(root.cfg, height)
-                readonly property real tlRadius: root.cfg.cornerTopLeft === "in" ? previewRadii.topLeft : 0
-                readonly property real trRadius: root.cfg.cornerTopRight === "in" ? previewRadii.topRight : 0
-                readonly property real blRadius: root.cfg.cornerBottomLeft === "in" ? previewRadii.bottomLeft : 0
-                readonly property real brRadius: root.cfg.cornerBottomRight === "in" ? previewRadii.bottomRight : 0
-                readonly property var previewFlares: ConfigStore.resolveOuterFlareMargins(root.cfg, previewRadii, false)
+                readonly property var previewRadii: ConfigStore.resolveCornerRadii(root.activeCfg, height)
+                readonly property real tlRadius: root.activeCfg.cornerTopLeft === "in" ? previewRadii.topLeft : 0
+                readonly property real trRadius: root.activeCfg.cornerTopRight === "in" ? previewRadii.topRight : 0
+                readonly property real blRadius: root.activeCfg.cornerBottomLeft === "in" ? previewRadii.bottomLeft : 0
+                readonly property real brRadius: root.activeCfg.cornerBottomRight === "in" ? previewRadii.bottomRight : 0
+                readonly property var previewFlares: ConfigStore.resolveOuterFlareMargins(root.activeCfg, previewRadii, false)
                 readonly property bool hasOuterCurve: previewFlares.active
                 readonly property real previewBodyWidth: Math.max(1, width - previewFlares.left - previewFlares.right)
                 readonly property string silhouettePath: hasOuterCurve
                   ? ConfigStore.pillSilhouettePath(
                       previewBodyWidth, height, previewRadii, false,
-                      root.cfg.cornerTopLeft, root.cfg.cornerTopRight,
-                      root.cfg.cornerBottomRight, root.cfg.cornerBottomLeft,
+                      root.activeCfg.cornerTopLeft, root.activeCfg.cornerTopRight,
+                      root.activeCfg.cornerBottomRight, root.activeCfg.cornerBottomLeft,
                       0
                     )
                   : ""
@@ -1824,41 +2645,92 @@ Item {
                       }
                     }
 
-                    Image {
-                      id: previewImg
+                    Item {
+                      id: previewImgViewport
                       anchors.fill: parent
                       visible: false
                       clip: true
-                      source: root.backgroundImageUrl
-                      fillMode: Image.PreserveAspectCrop
-                      asynchronous: true
-                      cache: false
-                      smooth: true
-                      Component.onCompleted: bgImagePreview.previewStatus = status
-                      onStatusChanged: bgImagePreview.previewStatus = status
+                      layer.enabled: true
+                      layer.smooth: true
+
+                      readonly property real estScreenX: {
+                        const sw = root.refScreenWidth
+                        const offL = Math.round(sw * Number(root.activeCfg.offsetLeftPercent || 0) / 100)
+                        const offR = Math.round(sw * Number(root.activeCfg.offsetRightPercent || 0) / 100)
+                        if (root.activeBarPosition === "left") return offL
+                        if (root.activeBarPosition === "right") return Math.max(0, sw - width - offR)
+                        if (root.activeCfg.barAlignment === "start") return offL
+                        if (root.activeCfg.barAlignment === "end") return Math.max(0, sw - width - offR)
+                        return Math.max(0, Math.round((sw - width) / 2))
+                      }
+                      readonly property real estScreenY: {
+                        const sh = root.refScreenHeight
+                        const offT = Math.round(sh * Number(root.activeCfg.offsetTopPercent || 0) / 100)
+                        const offB = Math.round(sh * Number(root.activeCfg.offsetBottomPercent || 0) / 100)
+                        if (root.activeBarPosition === "top") return offT
+                        if (root.activeBarPosition === "bottom") return Math.max(0, sh - height - offB)
+                        if (root.activeCfg.barAlignment === "start") return offT
+                        if (root.activeCfg.barAlignment === "end") return Math.max(0, sh - height - offB)
+                        return Math.max(0, Math.round((sh - height) / 2))
+                      }
+                      readonly property var imgGeo: ConfigStore.resolveBackgroundImageGeometry({
+                        fitMode: root.activeCfg.backgroundImageFit || "cover",
+                        boxWidth: width,
+                        boxHeight: height,
+                        imageWidth: previewImg.implicitWidth,
+                        imageHeight: previewImg.implicitHeight,
+                        screenWidth: root.refScreenWidth,
+                        screenHeight: root.refScreenHeight,
+                        screenX: estScreenX,
+                        screenY: estScreenY
+                      })
+
+                      Image {
+                        id: previewImg
+                        x: previewImgViewport.imgGeo.x
+                        y: previewImgViewport.imgGeo.y
+                        width: previewImgViewport.imgGeo.width
+                        height: previewImgViewport.imgGeo.height
+                        transformOrigin: Item.TopLeft
+                        scale: previewImgViewport.imgGeo.scale
+                        source: root.backgroundImageUrl
+                        fillMode: previewImgViewport.imgGeo.fillMode === "stretch"
+                          ? Image.Stretch
+                          : (previewImgViewport.imgGeo.fillMode === "tile"
+                            ? Image.Tile
+                            : (previewImgViewport.imgGeo.fillMode === "preserveAspectFit"
+                              ? Image.PreserveAspectFit
+                              : Image.PreserveAspectCrop))
+                        asynchronous: true
+                        cache: false
+                        smooth: true
+                        mipmap: previewImgViewport.imgGeo.scale < 1
+                        Component.onCompleted: bgImagePreview.previewStatus = status
+                        onStatusChanged: bgImagePreview.previewStatus = status
+                      }
                     }
 
                     MultiEffect {
                       anchors.fill: parent
-                      visible: previewImg.status === Image.Ready && root.cfg.backgroundImageOpacity > 0
-                      source: previewImg
+                      visible: previewImg.status === Image.Ready && root.activeCfg.backgroundImageOpacity > 0
+                      source: previewImgViewport
                       maskEnabled: true
                       maskSource: bgImagePreview.hasOuterCurve && previewOuterMaskLoader.item
                         ? previewOuterMaskLoader.item
                         : previewRectMask
                       maskThresholdMin: 0.5
                       maskSpreadAtMin: 1.0
-                      opacity: root.cfg.backgroundImageOpacity / 100
+                      opacity: root.activeCfg.backgroundImageOpacity / 100
                     }
                   }
                 }
 
                 BarBorderOverlay {
                   anchors.fill: parent
-                  borderStyle: root.cfg.borderStyle
+                  borderStyle: root.activeCfg.borderStyle
                   borderColor: root.effectiveBorderColor
-                  borderOpacity: ConfigStore.resolveBorderOpacity(root.cfg)
-                  borderWidth: ConfigStore.resolveBorderWidthPx(root.cfg, bgImagePreview.height)
+                  borderOpacity: ConfigStore.resolveBorderOpacity(root.activeCfg)
+                  borderWidth: ConfigStore.resolveBorderWidthPx(root.activeCfg, bgImagePreview.height)
                   topLeftRadius: bgImagePreview.tlRadius
                   topRightRadius: bgImagePreview.trRadius
                   bottomLeftRadius: bgImagePreview.blRadius
@@ -1870,10 +2742,10 @@ Item {
                   cornerTopRightRadius: bgImagePreview.previewRadii.topRight
                   cornerBottomLeftRadius: bgImagePreview.previewRadii.bottomLeft
                   cornerBottomRightRadius: bgImagePreview.previewRadii.bottomRight
-                  cornerTopLeft: root.cfg.cornerTopLeft
-                  cornerTopRight: root.cfg.cornerTopRight
-                  cornerBottomLeft: root.cfg.cornerBottomLeft
-                  cornerBottomRight: root.cfg.cornerBottomRight
+                  cornerTopLeft: root.activeCfg.cornerTopLeft
+                  cornerTopRight: root.activeCfg.cornerTopRight
+                  cornerBottomLeft: root.activeCfg.cornerBottomLeft
+                  cornerBottomRight: root.activeCfg.cornerBottomRight
                 }
 
                 // Crisp foreground preview (always 100% opacity).
@@ -1887,18 +2759,27 @@ Item {
                     text: "1  2  3"
                     color: root.effectiveIconColor
                     font.pixelSize: Style.font.caption
+                    font.weight: root.activeTextWeight
+                    style: root.activeTextShadow > 0 ? Text.Raised : Text.Normal
+                    styleColor: root.effectivePreviewShadowColor
                   }
                   Item { Layout.fillWidth: true }
                   PlainText {
                     text: strings.t("backgroundImagePreviewLabel")
                     color: root.effectiveIconColor
                     font.pixelSize: Style.font.caption
+                    font.weight: root.activeTextWeight
+                    style: root.activeTextShadow > 0 ? Text.Raised : Text.Normal
+                    styleColor: root.effectivePreviewShadowColor
                   }
                   Item { Layout.fillWidth: true }
                   PlainText {
                     text: "100%"
                     color: root.effectiveIconColor
                     font.pixelSize: Style.font.caption
+                    font.weight: root.activeTextWeight
+                    style: root.activeTextShadow > 0 ? Text.Raised : Text.Normal
+                    styleColor: root.effectivePreviewShadowColor
                   }
                 }
               }
@@ -1919,18 +2800,59 @@ Item {
             ColumnLayout {
               visible: root.hasBackgroundImage
               Layout.fillWidth: true
+              spacing: Style.space(6)
+
+              PlainText { text: strings.t("backgroundImageFit") }
+
+              GridLayout {
+                Layout.fillWidth: true
+                columns: 3
+                columnSpacing: Style.space(6)
+                rowSpacing: Style.space(6)
+
+                Repeater {
+                  model: ConfigStore.IMAGE_FIT_MODES
+
+                  Button {
+                    required property string modelData
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    text: strings.t("backgroundImageFit." + modelData)
+                    bordered: true
+                    selected: (root.activeCfg.backgroundImageFit || "cover") === modelData
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.patchActiveStyle({ backgroundImageFit: modelData })
+                  }
+                }
+              }
+
+              PlainText {
+                visible: (root.activeCfg.backgroundImageFit || "cover") === "screen"
+                text: strings.t("backgroundImageFitHint.screen")
+                color: Util.alpha(Commons.Color.popups.text, 0.58)
+                font.pixelSize: Style.font.caption
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+              }
+            }
+
+            ColumnLayout {
+              visible: root.hasBackgroundImage
+              Layout.fillWidth: true
               spacing: Style.space(2)
 
               SliderRow {
                 label: strings.t("backgroundImageOpacity")
-                valueText: Commons.I18n.formatNumber(root.cfg.backgroundImageOpacity, 2) + "%"
-                value: root.cfg.backgroundImageOpacity
+                valueText: Commons.I18n.formatNumber(root.activeCfg.backgroundImageOpacity, 2) + "%"
+                value: root.activeCfg.backgroundImageOpacity
                 minimum: 0.0
                 maximum: 100.0
                 step: 1.0
-                resetText: root.cfg.backgroundImageOpacity !== 100 ? strings.t("backgroundImageOpacityReset") : ""
-                onValueEdited: function(v) { root.patchConfig({ backgroundImageOpacity: Math.round(v * 100) / 100 }) }
-                onResetClicked: root.patchConfig({ backgroundImageOpacity: 100 })
+                resetText: root.activeCfg.backgroundImageOpacity !== 100 ? strings.t("backgroundImageOpacityReset") : ""
+                onValueEdited: function(v) { root.patchActiveStyle({ backgroundImageOpacity: Math.round(v * 100) / 100 }) }
+                onResetClicked: root.patchActiveStyle({ backgroundImageOpacity: 100 })
               }
 
               PlainText {
@@ -1945,10 +2867,8 @@ Item {
             PanelSeparator { Layout.fillWidth: true }
 
             // === 4. Bar Border ===
-            PanelSectionHeader {
-              Layout.fillWidth: true
+            ScopedSectionHeader {
               text: strings.t("section.border")
-              foreground: Commons.Color.popups.text
             }
 
             ColumnLayout {
@@ -1972,11 +2892,11 @@ Item {
                     Layout.preferredWidth: 1
                     text: strings.t("borderStyle." + modelData)
                     bordered: true
-                    selected: root.cfg.borderStyle === modelData
+                    selected: root.activeCfg.borderStyle === modelData
                     foreground: Commons.Color.popups.text
                     accent: Commons.Color.accent
                     fontSize: Style.font.caption
-                    onClicked: root.patchConfig({ borderStyle: modelData })
+                    onClicked: root.patchActiveStyle({ borderStyle: modelData })
                   }
                 }
               }
@@ -1989,19 +2909,19 @@ Item {
               visible: root.hasBorder
               Layout.fillWidth: true
               Layout.preferredHeight: Style.space(36)
-              readonly property var previewRadii: ConfigStore.resolveCornerRadii(root.cfg, height)
-              readonly property real tlRadius: root.cfg.cornerTopLeft === "in" ? previewRadii.topLeft : 0
-              readonly property real trRadius: root.cfg.cornerTopRight === "in" ? previewRadii.topRight : 0
-              readonly property real blRadius: root.cfg.cornerBottomLeft === "in" ? previewRadii.bottomLeft : 0
-              readonly property real brRadius: root.cfg.cornerBottomRight === "in" ? previewRadii.bottomRight : 0
-              readonly property var previewFlares: ConfigStore.resolveOuterFlareMargins(root.cfg, previewRadii, false)
+              readonly property var previewRadii: ConfigStore.resolveCornerRadii(root.activeCfg, height)
+              readonly property real tlRadius: root.activeCfg.cornerTopLeft === "in" ? previewRadii.topLeft : 0
+              readonly property real trRadius: root.activeCfg.cornerTopRight === "in" ? previewRadii.topRight : 0
+              readonly property real blRadius: root.activeCfg.cornerBottomLeft === "in" ? previewRadii.bottomLeft : 0
+              readonly property real brRadius: root.activeCfg.cornerBottomRight === "in" ? previewRadii.bottomRight : 0
+              readonly property var previewFlares: ConfigStore.resolveOuterFlareMargins(root.activeCfg, previewRadii, false)
               readonly property bool hasOuterCurve: previewFlares.active
               readonly property real previewBodyWidth: Math.max(1, width - previewFlares.left - previewFlares.right)
               readonly property string silhouettePath: hasOuterCurve
                 ? ConfigStore.pillSilhouettePath(
                     previewBodyWidth, height, previewRadii, false,
-                    root.cfg.cornerTopLeft, root.cfg.cornerTopRight,
-                    root.cfg.cornerBottomRight, root.cfg.cornerBottomLeft,
+                    root.activeCfg.cornerTopLeft, root.activeCfg.cornerTopRight,
+                    root.activeCfg.cornerBottomRight, root.activeCfg.cornerBottomLeft,
                     0
                   )
                 : ""
@@ -2057,10 +2977,10 @@ Item {
 
               BarBorderOverlay {
                 anchors.fill: parent
-                borderStyle: root.cfg.borderStyle
+                borderStyle: root.activeCfg.borderStyle
                 borderColor: root.effectiveBorderColor
-                borderOpacity: ConfigStore.resolveBorderOpacity(root.cfg)
-                borderWidth: ConfigStore.resolveBorderWidthPx(root.cfg, borderPreview.height)
+                borderOpacity: ConfigStore.resolveBorderOpacity(root.activeCfg)
+                borderWidth: ConfigStore.resolveBorderWidthPx(root.activeCfg, borderPreview.height)
                 topLeftRadius: borderPreview.tlRadius
                 topRightRadius: borderPreview.trRadius
                 bottomLeftRadius: borderPreview.blRadius
@@ -2072,10 +2992,10 @@ Item {
                 cornerTopRightRadius: borderPreview.previewRadii.topRight
                 cornerBottomLeftRadius: borderPreview.previewRadii.bottomLeft
                 cornerBottomRightRadius: borderPreview.previewRadii.bottomRight
-                cornerTopLeft: root.cfg.cornerTopLeft
-                cornerTopRight: root.cfg.cornerTopRight
-                cornerBottomLeft: root.cfg.cornerBottomLeft
-                cornerBottomRight: root.cfg.cornerBottomRight
+                cornerTopLeft: root.activeCfg.cornerTopLeft
+                cornerTopRight: root.activeCfg.cornerTopRight
+                cornerBottomLeft: root.activeCfg.cornerBottomLeft
+                cornerBottomRight: root.activeCfg.cornerBottomRight
               }
 
               RowLayout {
@@ -2108,46 +3028,45 @@ Item {
               visible: root.hasBorder
               label: strings.t("borderColor")
               placeholder: strings.t("borderColorPlaceholder")
-              colorValue: root.cfg.borderColor
+              colorValue: root.activeCfg.borderColor
               themeColor: Commons.Color.popups.border
               accentColor: Commons.Color.accent
               presets: ConfigStore.ACCENT_COLOR_PRESETS
-              onColorSelected: function(hex) { root.patchConfig({ borderColor: hex }) }
+              onColorSelected: function(hex) { root.patchActiveStyle({ borderColor: hex }) }
             }
 
             SliderRow {
               visible: root.hasBorder
               label: strings.t("borderWidth")
-              valueText: Commons.I18n.formatNumber(root.cfg.borderWidthPercent, 2) + "% · " + Commons.I18n.formatNumber(root.resolvedBorderWidthPx) + " px"
-              value: root.cfg.borderWidthPercent
+              valueText: Commons.I18n.formatNumber(root.activeCfg.borderWidthPercent, 2) + "% · " + Commons.I18n.formatNumber(root.resolvedBorderWidthPx) + " px"
+              value: root.activeCfg.borderWidthPercent
               minimum: 0.0
               maximum: 25.0
               hardMinimum: 0.0
               hardMaximum: 100.0
               step: 0.5
-              onValueEdited: function(v) { root.patchConfig({ borderWidthPercent: Math.round(v * 100) / 100 }) }
+              onValueEdited: function(v) { root.patchActiveStyle({ borderWidthPercent: Math.round(v * 100) / 100 }) }
             }
 
             SliderRow {
               visible: root.hasBorder
               label: strings.t("borderOpacity")
-              valueText: Commons.I18n.formatNumber(root.cfg.borderOpacity, 2) + "%"
-              value: root.cfg.borderOpacity
+              valueText: Commons.I18n.formatNumber(root.activeCfg.borderOpacity, 2) + "%"
+              value: root.activeCfg.borderOpacity
               minimum: 0.0
               maximum: 100.0
               step: 1.0
-              resetText: root.cfg.borderOpacity !== 100 ? strings.t("borderOpacityReset") : ""
-              onValueEdited: function(v) { root.patchConfig({ borderOpacity: Math.round(v * 100) / 100 }) }
-              onResetClicked: root.patchConfig({ borderOpacity: 100 })
+              resetText: root.activeCfg.borderOpacity !== 100 ? strings.t("borderOpacityReset") : ""
+              onValueEdited: function(v) { root.patchActiveStyle({ borderOpacity: Math.round(v * 100) / 100 }) }
+              onResetClicked: root.patchActiveStyle({ borderOpacity: 100 })
             }
 
             PanelSeparator { Layout.fillWidth: true }
 
             // === 5. Merged App Dock ===
-            PanelSectionHeader {
-              Layout.fillWidth: true
+            ScopedSectionHeader {
               text: strings.t("section.dock")
-              foreground: Commons.Color.popups.text
+              globalOnly: true
             }
 
             ToggleRow {
@@ -2158,7 +3077,47 @@ Item {
             }
 
             ColumnLayout {
-              visible: root.cfg.dockEnabled
+              visible: root.cfg.dockEnabled && root.hasExtraIslands
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+
+              PlainText { text: strings.t("dockHostIsland") }
+
+              Flow {
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+
+                Button {
+                  text: root.cfg.mainName || strings.t("islandMain")
+                  bordered: true
+                  selected: root.cfg.dockIslandId === "main"
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  fontSize: Style.font.caption
+                  onHovered: function(h) { root.setHoveredIslandPill("main", h) }
+                  onClicked: root.setDockIsland("main")
+                }
+
+                Repeater {
+                  model: root.cfg.islands
+
+                  Button {
+                    required property var modelData
+                    text: modelData.name
+                    bordered: true
+                    selected: root.cfg.dockIslandId === modelData.id
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onHovered: function(h) { root.setHoveredIslandPill(modelData.id, h) }
+                    onClicked: root.setDockIsland(modelData.id)
+                  }
+                }
+              }
+            }
+
+            ColumnLayout {
+              visible: root.cfg.dockEnabled && root.cfg.dockIslandId === "main"
               Layout.fillWidth: true
               spacing: Style.space(6)
 
@@ -2181,27 +3140,27 @@ Item {
             SliderRow {
               visible: root.cfg.dockEnabled
               label: strings.t("dockIconScale")
-              valueText: Commons.I18n.formatNumber(Math.round(root.cfg.dockIconScale * 10000) / 100, 2) + "% · " + Commons.I18n.formatNumber(root.resolvedDockMetrics.iconSize) + " px"
-              value: Math.round(root.cfg.dockIconScale * 10000) / 100
+              valueText: Commons.I18n.formatNumber(Math.round(root.activeCfg.dockIconScale * 10000) / 100, 2) + "% · " + Commons.I18n.formatNumber(root.resolvedDockMetrics.iconSize) + " px"
+              value: Math.round(root.activeCfg.dockIconScale * 10000) / 100
               minimum: 25.0
               maximum: 100.0
               hardMinimum: 0.0
               hardMaximum: 100.0
               step: 1.0
-              onValueEdited: function(v) { root.patchConfig({ dockIconScale: Math.round(v * 100) / 10000 }) }
+              onValueEdited: function(v) { root.patchActiveStyle({ dockIconScale: Math.round(v * 100) / 10000 }) }
             }
 
             SliderRow {
               visible: root.cfg.dockEnabled
               label: strings.t("dockIconGap")
-              valueText: Commons.I18n.formatNumber(root.cfg.dockIconGapPercent, 2) + "% · " + Commons.I18n.formatNumber(root.resolvedDockMetrics.iconGap) + " px"
-              value: root.cfg.dockIconGapPercent
+              valueText: Commons.I18n.formatNumber(root.activeCfg.dockIconGapPercent, 2) + "% · " + Commons.I18n.formatNumber(root.resolvedDockMetrics.iconGap) + " px"
+              value: root.activeCfg.dockIconGapPercent
               minimum: 0.0
               maximum: 100.0
               hardMinimum: 0.0
               hardMaximum: 200.0
               step: 1.0
-              onValueEdited: function(v) { root.patchConfig({ dockIconGapPercent: Math.round(v * 100) / 100 }) }
+              onValueEdited: function(v) { root.patchActiveStyle({ dockIconGapPercent: Math.round(v * 100) / 100 }) }
             }
 
             ToggleRow {
