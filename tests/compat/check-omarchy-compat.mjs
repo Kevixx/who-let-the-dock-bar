@@ -220,7 +220,8 @@ test("Omarchy runtime contract: required qs.Commons, qs.Ui components & CLI help
     "omarchy-file-select",
     "omarchy-launch-browser",
     "omarchy-cmd-default-browser",
-    "omarchy-launch-terminal"
+    "omarchy-launch-terminal",
+    "omarchy-remove-launcher-entry"
   ]) {
     assert.equal(
       fs.existsSync(path.join(OMARCHY_PATH, "bin", cli)),

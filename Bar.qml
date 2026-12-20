@@ -3220,10 +3220,24 @@ Item {
         Math.max(barWindow.thickness, Math.round((barWindow.islandVertical ? root.screenWidthOf(screen) : root.screenHeightOf(screen)) * 0.5))
       )
     )
-    exclusionMode: islandReservingNow ? ExclusionMode.Normal : ExclusionMode.Ignore
-    exclusiveZone: reservedZoneDepth
-    onExclusionModeChanged: requestFrame()
-    onExclusiveZoneChanged: requestFrame()
+    // Set exclusionMode and exclusiveZone in strict order because Quickshell's
+    // setExclusiveZone(N >= 0) implicitly switches exclusionMode back to Normal.
+    // Keeping this imperative prevents thickness/startup updates from re-enabling
+    // reserved space when reserveSpace is off (e.g. after omarchy-restart-shell).
+    exclusionMode: ExclusionMode.Ignore
+    function syncExclusiveZone() {
+      if (barWindow.islandReservingNow) {
+        barWindow.exclusionMode = ExclusionMode.Normal
+        barWindow.exclusiveZone = barWindow.reservedZoneDepth
+      } else {
+        barWindow.exclusiveZone = 0
+        barWindow.exclusionMode = ExclusionMode.Ignore
+      }
+      barWindow.requestFrame()
+    }
+    onIslandReservingNowChanged: syncExclusiveZone()
+    onReservedZoneDepthChanged: if (barWindow.islandReservingNow) syncExclusiveZone()
+    onPresentedChanged: if (presented) syncExclusiveZone()
 
     readonly property Item stripItem: barStrip
     readonly property var activeDockStrip: barContentLoader.item ? barContentLoader.item.dockStrip : null
@@ -3568,7 +3582,10 @@ Item {
       }
     }
 
-    Component.onCompleted: if (!cutoutPending) cutoutWaitOver = true
+    Component.onCompleted: {
+      if (!cutoutPending) cutoutWaitOver = true
+      syncExclusiveZone()
+    }
     onThicknessChanged: followLater.restart()
     onFloatEdgeMarginChanged: followLater.restart()
     onIslandPositionChanged: followLater.restart()

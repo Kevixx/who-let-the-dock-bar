@@ -24,10 +24,24 @@ Item {
   readonly property bool screenActive: cfg && cfg.desktopAppsEnabled === true
 
   property var configuredHiddenEntryIds: ({})
+  property var shellPinnedIds: ({})
   property var installedApps: []
   property var liveOrder: []
   property bool dragActive: false
   readonly property var slotIndexMap: DesktopGridLogic.indexMapFromOrder(root.liveOrder)
+
+  property var menuApp: null
+  property var uninstallApp: null
+  property var overlayScreen: null
+  property point menuPoint: Qt.point(0, 0)
+
+  readonly property string homeDir: Quickshell.env("HOME") || ""
+  readonly property string shellConfigPath: homeDir ? (homeDir + "/.config/omarchy/shell.json") : ""
+
+  Commons.Translations {
+    id: strings
+    directory: Qt.resolvedUrl("../i18n")
+  }
 
   // Stable screen signature so unrelated config changes never recreate PanelWindows.
   readonly property string targetScreenSignature: {
@@ -141,6 +155,96 @@ Item {
     Util.execArgv(["uwsm-app", "--", "gtk-launch", "--", id + ".desktop"])
   }
 
+  function loadShellPins(rawText) {
+    const next = ({})
+    try {
+      const parsed = JSON.parse(String(rawText || "{}"))
+      const pinned = parsed && parsed.dock && Array.isArray(parsed.dock.pinned) ? parsed.dock.pinned : []
+      for (let i = 0; i < pinned.length; i++) {
+        const id = DockLogic.normalizeId(pinned[i])
+        if (id.length > 0) next[id] = true
+      }
+    } catch (e) {}
+    root.shellPinnedIds = next
+  }
+
+  function isPinned(entry) {
+    if (!entry) return false
+    const id = DockLogic.normalizeId(entry.id)
+    if (!id) return false
+    const dock = root.primaryDock
+    if (dock && typeof dock.isPinned === "function") {
+      const _pins = dock.pinnedKeys
+      if (_pins !== undefined) return dock.isPinned(String(entry.id || ""))
+    }
+    return root.shellPinnedIds[id] === true
+  }
+
+  function togglePin(entry) {
+    if (!entry) return
+    const id = DockLogic.normalizeId(entry.id)
+    if (!id) return
+    const nextPinned = !root.isPinned(entry)
+    const dock = root.primaryDock
+    if (dock && typeof dock.setPinned === "function") {
+      dock.setPinned(id, nextPinned)
+    } else {
+      Util.execArgv(["omarchy-dock", nextPinned ? "pin" : "unpin", id])
+    }
+    const updated = Object.assign({}, root.shellPinnedIds)
+    if (nextPinned) updated[id] = true
+    else delete updated[id]
+    root.shellPinnedIds = updated
+  }
+
+  function removeEntry(appItem) {
+    if (!appItem || !appItem.entry) return
+    const id = String(appItem.entry.id || "")
+    if (!id) return
+    const name = appItem.name || id
+    removalComponent.createObject(root, {
+      command: ["bash", "-lc", 'exec "$@"', "bash", root.omarchyPath + "/bin/omarchy-remove-launcher-entry", id, name],
+      running: true
+    })
+  }
+
+  function openContextMenu(appItem, targetScreen, point) {
+    if (!appItem || !targetScreen) return
+    root.uninstallApp = null
+    root.overlayScreen = targetScreen
+    root.menuPoint = point
+    root.menuApp = appItem
+    Qt.callLater(function() {
+      if (root.menuApp || root.uninstallApp) overlayKeyScope.forceActiveFocus()
+    })
+  }
+
+  function closeContextOverlays() {
+    root.menuApp = null
+    root.uninstallApp = null
+    root.overlayScreen = null
+  }
+
+  function requestUninstall(appItem) {
+    if (!appItem) return
+    root.menuApp = null
+    uninstallConfirm.selectedIndex = 0
+    root.uninstallApp = appItem
+    Qt.callLater(function() {
+      if (root.uninstallApp) overlayKeyScope.forceActiveFocus()
+    })
+  }
+
+  function cancelUninstall() {
+    root.closeContextOverlays()
+  }
+
+  function confirmUninstall() {
+    const target = root.uninstallApp
+    root.closeContextOverlays()
+    if (target) root.removeEntry(target)
+  }
+
   function persistOrder(nextOrder) {
     if (root.bar && typeof root.bar.saveDesktopAppsOrder === "function") {
       root.bar.saveDesktopAppsOrder(nextOrder)
@@ -153,6 +257,7 @@ Item {
       if (dock && typeof dock.refreshIcons === "function") dock.refreshIcons()
       root.rebuildInstalledApps()
     } else {
+      root.closeContextOverlays()
       root.dragActive = false
       root.installedApps = []
       root.liveOrder = []
@@ -176,6 +281,22 @@ Item {
     onLoaded: root.loadConfiguredHides(text())
     onFileChanged: reload()
     onLoadFailed: root.loadConfiguredHides("")
+  }
+
+  FileView {
+    path: root.shellConfigPath
+    watchChanges: true
+    printErrors: false
+    onLoaded: root.loadShellPins(text())
+    onFileChanged: reload()
+    onLoadFailed: root.loadShellPins("")
+  }
+
+  Component {
+    id: removalComponent
+    Process {
+      onExited: destroy()
+    }
   }
 
   Connections {
@@ -683,7 +804,12 @@ Item {
 
                       onPressed: function(mouse) {
                         if (mouse.button === Qt.RightButton) {
-                          if (panel.panelDragging) panel.finishDrag(true)
+                          if (panel.panelDragging) {
+                            panel.finishDrag(true)
+                          } else {
+                            const pt = tileMouse.mapToItem(panelRoot, mouse.x, mouse.y)
+                            root.openContextMenu(tile.modelData, panel.resolvedScreen, pt)
+                          }
                           return
                         }
                         didDrag = false
@@ -1009,6 +1135,156 @@ Item {
           }
         }
       }
+    }
+  }
+
+  // --- Omarchy-Style Right-Click App Context Menu & Uninstall Confirmation Overlay ---
+  PanelWindow {
+    id: contextOverlay
+
+    readonly property bool hasOverlay: root.overlayScreen !== null && (root.menuApp !== null || root.uninstallApp !== null)
+    screen: root.overlayScreen
+    visible: hasOverlay
+    color: "transparent"
+    WlrLayershell.namespace: "omarchy-desktop-apps-menu"
+    WlrLayershell.layer: WlrLayer.Overlay
+    WlrLayershell.keyboardFocus: hasOverlay ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    exclusionMode: ExclusionMode.Ignore
+
+    anchors {
+      top: true
+      bottom: true
+      left: true
+      right: true
+    }
+
+    Item {
+      id: overlayKeyScope
+      anchors.fill: parent
+      focus: contextOverlay.hasOverlay
+
+      Keys.onPressed: function(event) {
+        if (root.uninstallApp) {
+          if (uninstallConfirm.handleKey(event)) event.accepted = true
+          return
+        }
+        if (event.key === Qt.Key_Escape) {
+          root.closeContextOverlays()
+          event.accepted = true
+        }
+      }
+
+      MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onClicked: root.closeContextOverlays()
+      }
+
+      // Exact Omarchy App Menu right-click popup (Open / Keep or Remove from Dock / Uninstall).
+      BorderSurface {
+        id: appMenu
+
+        readonly property var appItem: root.menuApp
+        readonly property var entry: appItem ? appItem.entry : null
+        readonly property bool pinned: root.isPinned(entry)
+
+        visible: appItem !== null && root.uninstallApp === null
+        width: Math.max(Style.space(160), appMenuColumn.implicitWidth) + padding * 2
+        height: appMenuColumn.implicitHeight + padding * 2
+        x: Commons.I18n.rightToLeft
+          ? Math.max(Style.gapsOut, root.menuPoint.x - width)
+          : Math.max(Style.gapsOut, Math.min(root.menuPoint.x, contextOverlay.width - width - Style.gapsOut))
+        y: Math.max(Style.gapsOut, Math.min(root.menuPoint.y, contextOverlay.height - height - Style.gapsOut))
+        radius: Style.cornerRadius
+        color: Commons.Color.popups.background
+        borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Style.normalBorderWidth)
+        padding: Style.spacing.sm
+
+        MouseArea {
+          anchors.fill: parent
+          hoverEnabled: true
+          acceptedButtons: Qt.LeftButton | Qt.RightButton
+        }
+
+        Column {
+          id: appMenuColumn
+          x: appMenu.contentLeftInset
+          y: appMenu.contentTopInset
+          width: appMenu.width - appMenu.contentLeftInset - appMenu.contentRightInset
+
+          ContextMenuRow {
+            text: strings.t("open")
+            onTriggered: {
+              const entry = appMenu.entry
+              root.closeContextOverlays()
+              if (entry) root.launchEntry(entry)
+            }
+          }
+
+          ContextMenuRow {
+            text: appMenu.pinned ? strings.t("removeFromDock") : strings.t("keepInDock")
+            onTriggered: {
+              const entry = appMenu.entry
+              root.closeContextOverlays()
+              if (entry) root.togglePin(entry)
+            }
+          }
+
+          ContextMenuRow {
+            text: strings.t("uninstall")
+            onTriggered: root.requestUninstall(appMenu.appItem)
+          }
+        }
+      }
+
+      ConfirmDialog {
+        id: uninstallConfirm
+        anchors.fill: parent
+        opened: root.uninstallApp !== null
+        z: 10
+        message: strings.t("uninstallConfirm").arg(root.uninstallApp ? root.uninstallApp.name : "")
+        confirmText: strings.t("uninstall")
+        background: Commons.Color.menu.background
+        foreground: Commons.Color.menu.text
+        scrim: Commons.Color.menu.scrim
+        selectedBackground: Commons.Color.menu.selectedBackground
+        selectedText: Commons.Color.menu.selectedText
+        fontFamily: Style.font.menuFamily
+        cornerRadius: Style.cornerRadius
+        onCanceled: root.cancelUninstall()
+        onConfirmed: root.confirmUninstall()
+      }
+    }
+  }
+
+  component ContextMenuRow: Rectangle {
+    id: row
+
+    property string text: ""
+    signal triggered()
+
+    width: parent ? parent.width : 0
+    height: visible ? Style.spacing.popupRowHeight : 0
+    radius: Style.cornerRadius
+    color: rowMouse.containsMouse ? Style.hoverFill : "transparent"
+
+    Text {
+      anchors.verticalCenter: parent.verticalCenter
+      anchors.left: parent.left
+      anchors.leftMargin: Style.spacing.controlPaddingX
+      textFormat: Text.PlainText
+      text: row.text
+      color: Commons.Color.popups.text
+      font.family: Style.font.family
+      font.pixelSize: Style.font.body
+    }
+
+    MouseArea {
+      id: rowMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: row.triggered()
     }
   }
 }
