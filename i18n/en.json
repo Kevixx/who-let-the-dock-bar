@@ -211,5 +211,16 @@
   "barLook.opaque": "Opaque",
   "islandCopyStyleFrom": "Copy style from",
   "islandNameMainPlaceholder": "Main",
-  "islandBehaviorCustom": "Custom behavior"
+  "islandBehaviorCustom": "Custom behavior",
+  "islandDisplays": "Show on Displays",
+  "islandDisplays.all": "All Displays",
+  "islandDisplays.primary": "Main Display",
+  "islandDisplays.primaryTooltip": "Automatically follows the main display (%1)",
+  "islandDisplays.mainTag": "%1 (Main)",
+  "islandDisplays.offlineTag": "%1 (offline)",
+  "islandDisplaysHint.all": "Shown on every connected display.",
+  "islandDisplaysHint.primary": "Shown only on the main display (%1).",
+  "islandDisplaysHint.primaryGeneric": "Shown only on the main display.",
+  "islandDisplaysHint.specific": "Shown only on %1. Click displays to toggle more.",
+  "islandDisplaysHint.mixed": "Islands use different display selections. Pick an option above to apply to all islands."
 }

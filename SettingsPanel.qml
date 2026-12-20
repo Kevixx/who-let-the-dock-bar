@@ -108,8 +108,81 @@ Item {
     }
     return out
   }
-  readonly property real refScreenWidth: Quickshell.screens.length > 0 && Quickshell.screens[0].width > 0 ? Quickshell.screens[0].width : 1920
-  readonly property real refScreenHeight: Quickshell.screens.length > 0 && Quickshell.screens[0].height > 0 ? Quickshell.screens[0].height : 1080
+  readonly property var connectedScreenList: {
+    const out = []
+    const list = Quickshell.screens
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i]
+      if (!s || !s.name) continue
+      out.push({
+        name: String(s.name),
+        x: Number(s.x) || 0,
+        y: Number(s.y) || 0,
+        width: Number(s.width) || 0,
+        height: Number(s.height) || 0
+      })
+    }
+    return out
+  }
+  readonly property string primaryScreenName: ConfigStore.resolvePrimaryScreenName(connectedScreenList)
+  readonly property bool allIslandsDisplaysMixed: {
+    if (!editingAll || !hasExtraIslands) return false
+    const baseDisplays = root.cfg.mainDisplays || []
+    const list = root.cfg.islands || []
+    for (let i = 0; i < list.length; i++) {
+      if (!ConfigStore.displaysEqual(baseDisplays, list[i].displays || [])) return true
+    }
+    return false
+  }
+  readonly property var activeDisplays: editingAll
+    ? (allIslandsDisplaysMixed ? [] : (root.cfg.mainDisplays || []))
+    : (activeCfg.displays || [])
+  readonly property bool activeDisplaysIsAll: !allIslandsDisplaysMixed && activeDisplays.length === 0
+  readonly property bool activeDisplaysIsPrimary: !allIslandsDisplaysMixed
+    && activeDisplays.length === 1
+    && activeDisplays[0] === ConfigStore.PRIMARY_DISPLAY_TOKEN
+  readonly property var displayPickerEntries: {
+    const out = []
+    const seen = {}
+    const screens = root.connectedScreenList
+    for (let i = 0; i < screens.length; i++) {
+      const s = screens[i]
+      seen[s.name] = true
+      out.push({
+        name: s.name,
+        isPrimary: s.name === root.primaryScreenName,
+        connected: true,
+        width: s.width,
+        height: s.height
+      })
+    }
+    const saved = root.activeDisplays || []
+    for (let j = 0; j < saved.length; j++) {
+      const n = saved[j]
+      if (!n || n === ConfigStore.PRIMARY_DISPLAY_TOKEN || seen[n]) continue
+      seen[n] = true
+      out.push({
+        name: n,
+        isPrimary: false,
+        connected: false,
+        width: 0,
+        height: 0
+      })
+    }
+    return out
+  }
+  readonly property var refScreen: {
+    const list = Quickshell.screens
+    if (!list || list.length === 0) return null
+    const displays = root.allIslandsDisplaysMixed ? [] : root.activeDisplays
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i]
+      if (s && s.name && ConfigStore.islandVisibleOnScreen(displays, s.name, root.connectedScreenList)) return s
+    }
+    return list[0]
+  }
+  readonly property real refScreenWidth: refScreen && refScreen.width > 0 ? refScreen.width : 1920
+  readonly property real refScreenHeight: refScreen && refScreen.height > 0 ? refScreen.height : 1080
   readonly property int resolvedBarThicknessPx: ConfigStore.resolveThicknessPx(root.activeCfg, refScreenWidth, refScreenHeight, Style.space(18))
   readonly property string effectiveBarPosition: ConfigStore.resolveAnchoredEdge(root.activeCfg, activeBarPosition, refScreenWidth, refScreenHeight, resolvedBarThicknessPx).edge
   readonly property int resolvedSectionGapPx: ConfigStore.resolveSectionGapPx(root.activeCfg, resolvedBarThicknessPx)
@@ -425,6 +498,12 @@ Item {
     if (nextPos && (root.editingAll || root.editingMain)) {
       root.setMainBarPosition(nextPos)
     }
+  }
+
+  function toggleDisplayOnSelectedScope(screenName) {
+    const base = root.allIslandsDisplaysMixed ? [] : root.activeDisplays
+    const next = ConfigStore.toggleIslandDisplay(base, screenName)
+    root.patchActivePlacement({ displays: next })
   }
 
   function createNewIsland() {
@@ -1869,6 +1948,83 @@ Item {
                 text: (!root.editingAll && String(root.activeCfg.visibilityOverride || "inherit") === "inherit")
                   ? strings.t("visibilityHint.synced").arg(strings.t("visibilityMode." + root.cfg.visibilityMode))
                   : strings.t("visibilityHint." + root.activeEffectiveVisibilityMode)
+                font.pixelSize: Style.font.caption
+                color: Util.alpha(Commons.Color.popups.text, 0.62)
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+              }
+            }
+
+            ColumnLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+
+              PlainText { text: strings.t("islandDisplays") }
+
+              Flow {
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+
+                Button {
+                  text: strings.t("islandDisplays.all")
+                  bordered: true
+                  selected: root.activeDisplaysIsAll
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  fontSize: Style.font.caption
+                  onClicked: root.patchActivePlacement({ displays: [] })
+                }
+
+                Button {
+                  text: strings.t("islandDisplays.primary")
+                  tooltipText: root.primaryScreenName.length > 0
+                    ? strings.t("islandDisplays.primaryTooltip").arg(root.primaryScreenName)
+                    : ""
+                  bordered: true
+                  selected: root.activeDisplaysIsPrimary
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  fontSize: Style.font.caption
+                  onClicked: root.patchActivePlacement({ displays: [ConfigStore.PRIMARY_DISPLAY_TOKEN] })
+                }
+
+                Repeater {
+                  model: root.displayPickerEntries
+
+                  Button {
+                    required property var modelData
+                    readonly property bool displaySelected: !root.allIslandsDisplaysMixed
+                      && !root.activeDisplaysIsAll
+                      && !root.activeDisplaysIsPrimary
+                      && root.activeDisplays.indexOf(modelData.name) !== -1
+                    text: !modelData.connected
+                      ? strings.t("islandDisplays.offlineTag").arg(modelData.name)
+                      : (modelData.isPrimary && root.connectedScreenList.length > 1
+                        ? strings.t("islandDisplays.mainTag").arg(modelData.name)
+                        : modelData.name)
+                    tooltipText: modelData.connected && modelData.width > 0 && modelData.height > 0
+                      ? (modelData.name + " (" + modelData.width + "×" + modelData.height + ")")
+                      : modelData.name
+                    bordered: true
+                    selected: displaySelected
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.toggleDisplayOnSelectedScope(modelData.name)
+                  }
+                }
+              }
+
+              PlainText {
+                text: root.allIslandsDisplaysMixed
+                  ? strings.t("islandDisplaysHint.mixed")
+                  : (root.activeDisplaysIsAll
+                    ? strings.t("islandDisplaysHint.all")
+                    : (root.activeDisplaysIsPrimary
+                      ? (root.primaryScreenName.length > 0
+                        ? strings.t("islandDisplaysHint.primary").arg(root.primaryScreenName)
+                        : strings.t("islandDisplaysHint.primaryGeneric"))
+                      : strings.t("islandDisplaysHint.specific").arg(root.activeDisplays.join(", "))))
                 font.pixelSize: Style.font.caption
                 color: Util.alpha(Commons.Color.popups.text, 0.62)
                 Layout.fillWidth: true

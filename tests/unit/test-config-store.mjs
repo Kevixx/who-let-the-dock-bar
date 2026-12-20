@@ -1316,3 +1316,69 @@ test("textWeight and textShadow normalize cleanly and override per island", () =
   assert.equal(ConfigStore.resolveIslandConfig(cfg, "island-2", "top").textWeight, 800);
   assert.equal(ConfigStore.resolveIslandConfig(cfg, "island-2", "top").textShadow, 65);
 });
+
+test("islands: per-island display targeting (all, primary, specific displays, toggling & propagation)", () => {
+  const laptopScreens = [
+    { name: "IPAD-1", x: -1366, y: 0, width: 1366, height: 1024 },
+    { name: "eDP-2", x: 0, y: 0, width: 1600, height: 1000 }
+  ];
+  const desktopScreens = [
+    { name: "HDMI-A-1", x: 2560, y: 0, width: 1920, height: 1080 },
+    { name: "DP-1", x: 0, y: 0, width: 2560, height: 1440 }
+  ];
+
+  // Primary display prefers built-in panel (eDP-*), then origin (0,0), then first screen.
+  assert.equal(ConfigStore.resolvePrimaryScreenName(laptopScreens), "eDP-2");
+  assert.equal(ConfigStore.resolvePrimaryScreenName(desktopScreens), "DP-1");
+  assert.equal(ConfigStore.resolvePrimaryScreenName([{ name: "DP-3", x: 100, y: 100 }]), "DP-3");
+
+  // Normalization & sanitization.
+  assert.deepEqual(ConfigStore.normalizeDisplays([]), []);
+  assert.deepEqual(ConfigStore.normalizeDisplays(["all"]), []);
+  assert.deepEqual(ConfigStore.normalizeDisplays(["primary", "@primary"]), ["@primary"]);
+  assert.deepEqual(ConfigStore.normalizeDisplays(["eDP-2", "IPAD-1", "eDP-2", "bad name!"]), ["eDP-2", "IPAD-1"]);
+
+  // Visibility matching across all, primary, specific, multi-subset, and offline displays.
+  assert.equal(ConfigStore.islandVisibleOnScreen([], "eDP-2", laptopScreens), true);
+  assert.equal(ConfigStore.islandVisibleOnScreen([], "IPAD-1", laptopScreens), true);
+  assert.equal(ConfigStore.islandVisibleOnScreen(["@primary"], "eDP-2", laptopScreens), true);
+  assert.equal(ConfigStore.islandVisibleOnScreen(["@primary"], "IPAD-1", laptopScreens), false);
+  assert.equal(ConfigStore.islandVisibleOnScreen(["IPAD-1"], "IPAD-1", laptopScreens), true);
+  assert.equal(ConfigStore.islandVisibleOnScreen(["IPAD-1"], "eDP-2", laptopScreens), false);
+  assert.equal(ConfigStore.islandVisibleOnScreen(["HDMI-A-1"], "eDP-2", laptopScreens), false);
+
+  // Toggle transitions: All -> specific, Primary -> specific, multi-toggle, unchecking last -> All.
+  assert.deepEqual(ConfigStore.toggleIslandDisplay([], "IPAD-1"), ["IPAD-1"]);
+  assert.deepEqual(ConfigStore.toggleIslandDisplay(["@primary"], "IPAD-1"), ["IPAD-1"]);
+  assert.deepEqual(ConfigStore.toggleIslandDisplay(["IPAD-1"], "eDP-2"), ["IPAD-1", "eDP-2"]);
+  assert.deepEqual(ConfigStore.toggleIslandDisplay(["IPAD-1", "eDP-2"], "IPAD-1"), ["eDP-2"]);
+  assert.deepEqual(ConfigStore.toggleIslandDisplay(["eDP-2"], "eDP-2"), []);
+
+  // Order-insensitive display comparison.
+  assert.equal(ConfigStore.displaysEqual(["eDP-2", "IPAD-1"], ["IPAD-1", "eDP-2"]), true);
+  assert.equal(ConfigStore.displaysEqual(["@primary"], ["eDP-2"]), false);
+
+  // Config persistence & per-island / all-islands updates.
+  let cfg = ConfigStore.defaults();
+  assert.deepEqual(cfg.mainDisplays, []);
+  cfg = ConfigStore.createIsland(cfg, "top").cfg;
+  cfg = ConfigStore.updateIsland(cfg, "main", { displays: ["@primary"] });
+  cfg = ConfigStore.updateIsland(cfg, "island-2", { displays: ["IPAD-1"] });
+  assert.deepEqual(ConfigStore.resolveIslandConfig(cfg, "main", "top").displays, ["@primary"]);
+  assert.deepEqual(ConfigStore.resolveIslandConfig(cfg, "island-2", "top").displays, ["IPAD-1"]);
+
+  // New islands inherit Main's display scope by default.
+  cfg = ConfigStore.createIsland(cfg, "top").cfg;
+  assert.deepEqual(ConfigStore.resolveIslandConfig(cfg, "island-3", "top").displays, ["@primary"]);
+
+  // Updating "all" propagates displays to Main and every extra island.
+  cfg = ConfigStore.updateIsland(cfg, "all", { displays: ["eDP-2"] });
+  assert.deepEqual(cfg.mainDisplays, ["eDP-2"]);
+  assert.deepEqual(ConfigStore.findIsland(cfg, "island-2").displays, ["eDP-2"]);
+  assert.deepEqual(ConfigStore.findIsland(cfg, "island-3").displays, ["eDP-2"]);
+
+  // Round-trip through JSON serialization preserves displays cleanly.
+  const roundTripped = ConfigStore.parseJson(ConfigStore.serialize(cfg));
+  assert.deepEqual(roundTripped.mainDisplays, ["eDP-2"]);
+  assert.deepEqual(ConfigStore.findIsland(roundTripped, "island-2").displays, ["eDP-2"]);
+});

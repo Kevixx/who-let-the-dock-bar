@@ -1424,10 +1424,35 @@ Item {
   // Each screen's outer bar span (pill thickness + floating edge gap), by screen
   // name. Panels, centered popups, and notifications clear the floating pill by it,
   // while barSize stays the configured widget size.
+  readonly property var connectedScreenList: {
+    var out = []
+    var list = Quickshell.screens
+    for (var i = 0; i < list.length; i++) {
+      var s = list[i]
+      if (!s || !s.name) continue
+      out.push({
+        name: String(s.name),
+        x: Number(s.x) || 0,
+        y: Number(s.y) || 0,
+        width: Number(s.width) || 0,
+        height: Number(s.height) || 0
+      })
+    }
+    return out
+  }
+
   readonly property var screenBarSizes: {
     var sizes = ({})
     var screens = Quickshell.screens
-    for (var i = 0; i < screens.length; i++) sizes[screens[i].name] = root.thicknessFor(screens[i]) + root.floatEdgeMarginFor(screens[i])
+    var meta = root.connectedScreenList
+    var mainDisplays = root.dockBarConfig ? root.dockBarConfig.mainDisplays : []
+    for (var i = 0; i < screens.length; i++) {
+      var scr = screens[i]
+      if (!scr || !scr.name) continue
+      sizes[scr.name] = ConfigStore.islandVisibleOnScreen(mainDisplays, scr.name, meta)
+        ? (root.thicknessFor(scr) + root.floatEdgeMarginFor(scr))
+        : 0
+    }
     return sizes
   }
 
@@ -2657,7 +2682,9 @@ Item {
   // layout has any. A bar maps empty and fills as its widgets load, so a
   // restart's cover asks before it fades.
   function drawn() {
-    return panels.instances.every(panel => panel.presented) &&
+    var list = allPanels()
+    if (list.length === 0) return true
+    return list.every(panel => panel.presented) &&
       (layoutWidgets.keys.length === 0 ||
         moduleSlots.some(slot => slot && slot.visible && slot.widgetWidth > 0 && slot.widgetHeight > 0))
   }
@@ -2782,7 +2809,7 @@ Item {
   }
 
   function moveExternalDrag(screen, x, y, screenWidth, screenHeight) {
-    var target = root.panelForScreenAndIsland(screen, root.dockIslandId) || root.panelForScreen(screen)
+    var target = root.panelForScreenAndIsland(screen, root.dockIslandId)
     var list = allPanels()
     for (var i = 0; i < list.length; i++) {
       if (!list[i]) continue
@@ -2792,7 +2819,7 @@ Item {
   }
 
   function dropExternalDrag(screen, x, y, key, screenWidth, screenHeight) {
-    var target = root.panelForScreenAndIsland(screen, root.dockIslandId) || root.panelForScreen(screen)
+    var target = root.panelForScreenAndIsland(screen, root.dockIslandId)
     if (target) target.dropExternalDrag(x, y, key, screenWidth, screenHeight)
     root.endExternalDrag()
   }
@@ -2851,15 +2878,29 @@ Item {
     bar: root
   }
 
+  readonly property string mainIslandPanelSignature: {
+    var parts = []
+    var screens = root.connectedScreenList
+    var displays = root.dockBarConfig ? root.dockBarConfig.mainDisplays : []
+    for (var i = 0; i < screens.length; i++) {
+      if (ConfigStore.islandVisibleOnScreen(displays, screens[i].name, screens)) {
+        parts.push(screens[i].name)
+      }
+    }
+    return parts.join("\u0001")
+  }
+  readonly property var mainIslandPanelKeys: mainIslandPanelSignature.length > 0 ? mainIslandPanelSignature.split("\u0001") : []
+
   Variants {
     id: panels
-    model: Quickshell.screens
+    model: root.mainIslandPanelKeys
 
     delegate: Component {
       BarPanel {
         required property var modelData
+        readonly property string targetScreenName: String(modelData || "")
 
-        screen: modelData
+        screen: root.screenByName(targetScreenName)
         islandId: "main"
       }
     }
@@ -2867,13 +2908,16 @@ Item {
 
   readonly property string extraIslandPanelSignature: {
     var parts = []
-    var screens = Quickshell.screens
-    var ids = root.extraIslandIds
+    var screens = root.connectedScreenList
+    var list = root.extraIslands
     for (var i = 0; i < screens.length; i++) {
-      var scr = screens[i]
-      if (!scr || !scr.name) continue
-      for (var j = 0; j < ids.length; j++) {
-        parts.push(scr.name + "\u0000" + ids[j])
+      var scrName = screens[i].name
+      for (var j = 0; j < list.length; j++) {
+        var isl = list[j]
+        if (!isl || !isl.id) continue
+        if (ConfigStore.islandVisibleOnScreen(isl.displays, scrName, screens)) {
+          parts.push(scrName + "\u0000" + isl.id)
+        }
       }
     }
     return parts.join("\u0001")
