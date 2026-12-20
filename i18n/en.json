@@ -109,7 +109,7 @@
   "sectionGap": "Section Gap",
   "endPadding": "End Padding",
   "reserveSpace": "Reserve Window Space",
-  "reserveSpaceHint": "Keep off for floating overlay mode",
+  "reserveSpaceHint": "Pushes tiled windows aside while the bar is visible (keep off for floating overlay mode)",
   "showSettingsButton": "Show Settings Button in Bar",
   "slideAnimation": "Slide Animation",
   "slideDirection": "Slide Direction",

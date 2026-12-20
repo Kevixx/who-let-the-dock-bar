@@ -3212,10 +3212,18 @@ Item {
                 : (islandTimedToggleMode
                   ? (root.barHidden || (islandIndependentTimed && barWindow.islandTimedHidden))
                   : root.barHidden))))))
-    exclusionMode: islandReserveSpace && !islandHoverRevealMode && !islandTimedToggleMode && !barSurfaceHidden ? ExclusionMode.Normal : ExclusionMode.Ignore
-    exclusiveZone: islandReserveSpace && !islandHoverRevealMode && !islandTimedToggleMode && !barSurfaceHidden
-      ? Math.min(surfaceSpan + barWindow.reserveInnerMargin, Math.max(barWindow.thickness, Math.round((barWindow.islandVertical ? root.screenWidthOf(screen) : root.screenHeightOf(screen)) * 0.5)))
-      : 0
+    readonly property bool islandReservingNow: islandReserveSpace && !barSurfaceHidden
+    readonly property int reservedZoneDepth: Math.max(
+      1,
+      Math.min(
+        surfaceSpan + barWindow.reserveInnerMargin,
+        Math.max(barWindow.thickness, Math.round((barWindow.islandVertical ? root.screenWidthOf(screen) : root.screenHeightOf(screen)) * 0.5))
+      )
+    )
+    exclusionMode: islandReservingNow ? ExclusionMode.Normal : ExclusionMode.Ignore
+    exclusiveZone: reservedZoneDepth
+    onExclusionModeChanged: requestFrame()
+    onExclusiveZoneChanged: requestFrame()
 
     readonly property Item stripItem: barStrip
     readonly property var activeDockStrip: barContentLoader.item ? barContentLoader.item.dockStrip : null
