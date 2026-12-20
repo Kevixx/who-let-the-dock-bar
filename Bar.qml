@@ -5,6 +5,7 @@ import Quickshell.Wayland
 import QtQuick
 import QtQuick.Effects
 import QtQuick.Layouts
+import QtQuick.Shapes
 import QtQml.Models
 import qs.Commons
 import qs.Commons as Commons
@@ -73,7 +74,8 @@ Item {
   // editing shell.json skips the CLI, so the bar syncs Hyprland's blur itself.
   property string glassSyncedLook: ""
   property int barConfigSerial: 0
-  property string position: "top"
+  property string configuredPosition: "top"
+  readonly property string position: anchoredEdgeFor(null).edge
   // Resolves through fontconfig at paint time (Style.font.family defaults
   // to "monospace"), so changing the system font (via `omarchy-font-set`)
   // updates the bar without a reload.
@@ -120,23 +122,60 @@ Item {
   // moves.
   readonly property bool consoleFading: consoleBlendAnimation.running || consoleBlend !== (consoleShown ? 1 : 0)
 
-  // Alpha is mixed too, so translucent theme text stays translucent.
-  // If the user applies a custom opaque/semi-opaque pill over a clear bar,
-  // switch back to themeForeground once the pill background dominates.
-  readonly property bool effectiveTransparentForeground: useTransparentForeground && (!customBackgroundOpacity || pillBackgroundAlpha < 0.35)
-  property color barForeground: effectiveTransparentForeground ? Util.mix(transparentForeground, themeForeground, consoleBlend) : themeForeground
-  property bool foregroundAnimationWanted: true
-  readonly property bool foregroundAnimationEnabled: foregroundAnimationWanted && !consoleFading
   property color background: Commons.Color.bar.background
   readonly property color glassBackground: Qt.rgba(background.r, background.g, background.b, Math.min(background.a, 0.35))
-  readonly property int configuredBackgroundOpacity: Number(dockBarConfig.backgroundOpacity !== undefined ? dockBarConfig.backgroundOpacity : -1)
+  readonly property string customBackgroundHex: ConfigStore.normalizeHexColor(dockBarConfig.backgroundColor)
+  readonly property bool hasCustomBackgroundColor: customBackgroundHex !== ""
+  readonly property color effectiveBaseBackground: hasCustomBackgroundColor ? customBackgroundHex : background
+  readonly property real configuredBackgroundOpacity: Number(dockBarConfig.backgroundOpacity !== undefined ? dockBarConfig.backgroundOpacity : -1)
   readonly property bool customBackgroundOpacity: configuredBackgroundOpacity >= 0
-  readonly property real pillBackgroundAlpha: customBackgroundOpacity
-    ? Math.max(0, Math.min(1, configuredBackgroundOpacity / 100))
-    : (transparent ? 0 : (glassy ? Math.min(background.a, 0.35) : background.a))
+  readonly property string configuredBackgroundImage: ConfigStore.normalizeImagePath(dockBarConfig.backgroundImage)
+  readonly property string resolvedBackgroundImagePath: ConfigStore.resolveImageFilePath(configuredBackgroundImage, home)
+  readonly property url backgroundImageUrl: resolvedBackgroundImagePath !== "" ? ConfigStore.toFileUrl(resolvedBackgroundImagePath) : ""
+  readonly property bool hasBackgroundImage: resolvedBackgroundImagePath !== ""
+  readonly property real backgroundImageOpacity: ConfigStore.resolvePillImageOpacity(dockBarConfig)
+  readonly property real pillBackgroundAlpha: ConfigStore.resolvePillBackgroundAlpha(dockBarConfig, transparent, glassy, background.a)
   readonly property color pillBackgroundColor: pillBackgroundAlpha <= 0
     ? "transparent"
-    : Qt.rgba(background.r, background.g, background.b, pillBackgroundAlpha)
+    : Qt.rgba(effectiveBaseBackground.r, effectiveBaseBackground.g, effectiveBaseBackground.b, pillBackgroundAlpha)
+  readonly property string borderStyle: String(dockBarConfig.borderStyle || "none")
+  readonly property string customBorderHex: ConfigStore.normalizeHexColor(dockBarConfig.borderColor)
+  readonly property color effectiveBorderColor: customBorderHex !== "" ? customBorderHex : Commons.Color.popups.border
+  readonly property real borderOpacity: ConfigStore.resolveBorderOpacity(dockBarConfig)
+
+  readonly property string customIconHex: ConfigStore.normalizeHexColor(dockBarConfig.iconColor)
+  readonly property bool hasCustomIconColor: customIconHex !== ""
+
+  // Keep bar text/icons readable when a user selects a solid custom color that
+  // clashes with the active theme's bar text color (e.g. light bar on dark theme).
+  readonly property color customColorForeground: {
+    if (!hasCustomBackgroundColor || pillBackgroundAlpha < 0.5 || (hasBackgroundImage && backgroundImageOpacity >= 0.35)) {
+      return themeForeground
+    }
+    var bgLum = ConfigStore.hexRelativeLuminance(customBackgroundHex)
+    var fgLum = ConfigStore.rgbRelativeLuminance(themeForeground.r, themeForeground.g, themeForeground.b)
+    if (ConfigStore.contrastRatio(bgLum, fgLum) >= 3.0) return themeForeground
+    var altLum = ConfigStore.rgbRelativeLuminance(themeContrastForeground.r, themeContrastForeground.g, themeContrastForeground.b)
+    if (ConfigStore.contrastRatio(bgLum, altLum) >= 3.0) return themeContrastForeground
+    return ConfigStore.isLightHexColor(customBackgroundHex) ? "#11111B" : "#F8FAFC"
+  }
+
+  // Alpha is mixed too, so translucent theme text stays translucent.
+  // An explicit custom iconColor always takes precedence over wallpaper-sampled
+  // and auto-contrast foregrounds; otherwise, if a custom opaque/semi-opaque
+  // color or image dominates a clear bar, switch away from wallpaper-sampled text.
+  readonly property bool effectiveTransparentForeground: !hasCustomIconColor
+    && useTransparentForeground
+    && pillBackgroundAlpha < 0.35
+    && (!hasBackgroundImage || backgroundImageOpacity < 0.35)
+  readonly property color resolvedBarForeground: hasCustomIconColor
+    ? customIconHex
+    : customColorForeground
+  property color barForeground: effectiveTransparentForeground
+    ? Util.mix(transparentForeground, themeForeground, consoleBlend)
+    : Util.mix(resolvedBarForeground, themeForeground, consoleBlend)
+  property bool foregroundAnimationWanted: true
+  readonly property bool foregroundAnimationEnabled: foregroundAnimationWanted && !consoleFading
   property color urgent: Commons.Color.bar.active
 
   // A theme change cross-fades the bar's colors. Cycling the background
@@ -263,6 +302,21 @@ Item {
   property string barMoveCandidate: ""
   property var barMoveWindow: null
   property var barMoveScreen: null
+  property bool barMoveStartVertical: false
+  property real barMoveGrabOffsetX: 0
+  property real barMoveGrabOffsetY: 0
+  property real barMoveHorizWidth: 0
+  property real barMoveHorizHeight: 0
+  property real barMoveVertWidth: 0
+  property real barMoveVertHeight: 0
+  property var barMoveFlaresHoriz: ({ active: false, left: 0, right: 0, top: 0, bottom: 0, radius: 0 })
+  property var barMoveFlaresVert: ({ active: false, left: 0, right: 0, top: 0, bottom: 0, radius: 0 })
+  property var barMovePlacement: null
+
+  Commons.Translations {
+    id: strings
+    directory: Qt.resolvedUrl("i18n")
+  }
   property var clickTargets: []
   // Every widget's place on every bar surface (ModuleSlot), and every widget
   // itself (WidgetHost), which its slot borrows from its surface's pool.
@@ -735,34 +789,102 @@ Item {
     return edge
   }
 
-  function beginBarMove(window) {
+  function beginBarMove(window, grabScreenPoint) {
     barMoveWindow = window
     barMoveScreen = window ? window.screen : null
+    var scr = barMoveScreen
+    var sw = root.screenWidthOf(scr)
+    var sh = root.screenHeightOf(scr)
+    var panel = scr ? root.panelForScreen(scr) : null
+    var strip = panel ? panel.stripItem : null
+    var thickness = panel ? panel.thickness : root.barSize
+    var stripW = strip && strip.width > 0 ? strip.width : (root.vertical ? thickness : Math.round(sw * 0.5))
+    var stripH = strip && strip.height > 0 ? strip.height : (root.vertical ? Math.round(sh * 0.5) : thickness)
+    var stripOrigin = strip && window ? root.windowScreenPoint({ x: strip.x, y: strip.y }, window) : { x: 0, y: 0 }
+
+    barMoveStartVertical = root.vertical
+    barMoveGrabOffsetX = grabScreenPoint ? Util.clamp(grabScreenPoint.x - stripOrigin.x, 0, stripW) : stripW / 2
+    barMoveGrabOffsetY = grabScreenPoint ? Util.clamp(grabScreenPoint.y - stripOrigin.y, 0, stripH) : stripH / 2
+    if (!root.vertical) {
+      barMoveHorizWidth = stripW
+      barMoveHorizHeight = stripH
+      barMoveVertWidth = thickness
+      barMoveVertHeight = Math.min(Math.round(sh * 0.85), Math.max(thickness * 3, Math.round(stripW)))
+    } else {
+      barMoveVertWidth = stripW
+      barMoveVertHeight = stripH
+      barMoveHorizWidth = Math.min(Math.round(sw * 0.85), Math.max(thickness * 3, Math.round(stripH)))
+      barMoveHorizHeight = thickness
+    }
+    var radii = ConfigStore.resolveCornerRadii(root.dockBarConfig, thickness)
+    barMoveFlaresHoriz = ConfigStore.resolveOuterFlareMargins(root.dockBarConfig, radii, false, barMoveHorizWidth, barMoveHorizHeight)
+    barMoveFlaresVert = ConfigStore.resolveOuterFlareMargins(root.dockBarConfig, radii, true, barMoveVertWidth, barMoveVertHeight)
     barMoveCandidate = position
+    barMovePlacement = null
     barMoveActive = true
   }
 
   function updateBarMove(screenPoint) {
-    if (!barMoveActive || !barMoveScreen) return
-    barMoveCandidate = nearestScreenEdge(screenPoint, barMoveScreen)
+    if (!barMoveActive || !barMoveScreen || !screenPoint) return
+    var next = ConfigStore.resolveDragPlacement({
+      pointerX: screenPoint.x,
+      pointerY: screenPoint.y,
+      screenWidth: root.screenWidthOf(barMoveScreen),
+      screenHeight: root.screenHeightOf(barMoveScreen),
+      startVertical: barMoveStartVertical,
+      currentVertical: barMovePlacement ? barMovePlacement.vertical : barMoveStartVertical,
+      grabOffsetX: barMoveGrabOffsetX,
+      grabOffsetY: barMoveGrabOffsetY,
+      horizWidth: barMoveHorizWidth,
+      horizHeight: barMoveHorizHeight,
+      vertWidth: barMoveVertWidth,
+      vertHeight: barMoveVertHeight,
+      outerFlaresHoriz: barMoveFlaresHoriz,
+      outerFlaresVert: barMoveFlaresVert,
+      snapThresholdPx: Style.space(12)
+    })
+    barMovePlacement = next
+    barMoveCandidate = next.position
   }
 
   function clearBarMove() {
     barMoveActive = false
     barMoveCandidate = ""
+    barMovePlacement = null
     barMoveWindow = null
     barMoveScreen = null
   }
 
   function finishBarMove() {
-    var edge = barMoveCandidate
-    if (!barMoveActive || !edge || edge === position) {
-      clearBarMove()
-      return
-    }
-
+    var placement = barMovePlacement
+    var wasActive = barMoveActive
     clearBarMove()
-    setBarPosition(edge)
+    if (!wasActive || !placement) return
+
+    var cur = root.dockBarConfig
+    var posChanged = placement.position !== root.configuredPosition
+    var cfgChanged = placement.barAlignment !== cur.barAlignment
+      || Math.abs(placement.offsetTopPercent - cur.offsetTopPercent) >= 0.005
+      || Math.abs(placement.offsetRightPercent - cur.offsetRightPercent) >= 0.005
+      || Math.abs(placement.offsetBottomPercent - cur.offsetBottomPercent) >= 0.005
+      || Math.abs(placement.offsetLeftPercent - cur.offsetLeftPercent) >= 0.005
+
+    if (!posChanged && !cfgChanged) return
+
+    if (cfgChanged) {
+      var nextCfg = ConfigStore.withPatch(cur, {
+        barAlignment: placement.barAlignment,
+        offsetTopPercent: placement.offsetTopPercent,
+        offsetRightPercent: placement.offsetRightPercent,
+        offsetBottomPercent: placement.offsetBottomPercent,
+        offsetLeftPercent: placement.offsetLeftPercent
+      })
+      root.dockBarConfig = nextCfg
+      dockBarConfigFile.setText(ConfigStore.serialize(nextCfg))
+    }
+    if (posChanged) {
+      setBarPosition(placement.position)
+    }
   }
 
   function setBarPosition(value) {
@@ -773,7 +895,7 @@ Item {
         config.bar.position = next
       })
     } else {
-      root.position = next
+      root.configuredPosition = next
     }
   }
 
@@ -804,7 +926,7 @@ Item {
     if (activePopout === owner) activePopout = null
   }
 
-  readonly property bool vertical: position === "left" || position === "right"
+  readonly property bool vertical: configuredPosition === "left" || configuredPosition === "right"
 
   // Live customization store (~/.config/omarchy/who-let-the-dock-bar.json).
   property var dockBarConfig: ConfigStore.defaults()
@@ -987,44 +1109,54 @@ Item {
     }
   }
 
-  readonly property int configuredBarHeight: Math.round(Number(dockBarConfig.height || 34) * Style.fontScale)
-  readonly property int barSize: Math.max(Style.space(24), configuredBarHeight)
-  readonly property int edgeOffsetFallback: Number(dockBarConfig.offset !== undefined ? dockBarConfig.offset : 4)
-  readonly property int edgeOffsetTop: Style.space(Number(dockBarConfig.offsetTop !== undefined ? dockBarConfig.offsetTop : edgeOffsetFallback))
-  readonly property int edgeOffsetRight: Style.space(Number(dockBarConfig.offsetRight !== undefined ? dockBarConfig.offsetRight : edgeOffsetFallback))
-  readonly property int edgeOffsetBottom: Style.space(Number(dockBarConfig.offsetBottom !== undefined ? dockBarConfig.offsetBottom : edgeOffsetFallback))
-  readonly property int edgeOffsetLeft: Style.space(Number(dockBarConfig.offsetLeft !== undefined ? dockBarConfig.offsetLeft : edgeOffsetFallback))
-  readonly property int floatEdgeMargin: position === "top" ? edgeOffsetTop
-    : (position === "bottom" ? edgeOffsetBottom
-      : (position === "left" ? edgeOffsetLeft : edgeOffsetRight))
-  readonly property int reserveInnerMargin: position === "top" ? edgeOffsetBottom
-    : (position === "bottom" ? edgeOffsetTop
-      : (position === "left" ? edgeOffsetRight : edgeOffsetLeft))
-  readonly property int alongStartMargin: vertical ? edgeOffsetTop : edgeOffsetLeft
-  readonly property int alongEndMargin: vertical ? edgeOffsetBottom : edgeOffsetRight
-  readonly property int pillEndPadding: Style.space(Number(dockBarConfig.endPadding !== undefined ? dockBarConfig.endPadding : 8))
-  readonly property int pillSectionGap: Style.space(Number(dockBarConfig.sectionGap !== undefined ? dockBarConfig.sectionGap : 10))
+  readonly property real referenceScreenWidth: Quickshell.screens.length > 0 && Quickshell.screens[0].width > 0 ? Quickshell.screens[0].width : 1920
+  readonly property real referenceScreenHeight: Quickshell.screens.length > 0 && Quickshell.screens[0].height > 0 ? Quickshell.screens[0].height : 1080
+  function screenWidthOf(scr) { return scr && scr.width > 0 ? scr.width : root.referenceScreenWidth }
+  function screenHeightOf(scr) { return scr && scr.height > 0 ? scr.height : root.referenceScreenHeight }
+  function baseThicknessFor(scr) {
+    return ConfigStore.resolveThicknessPx(dockBarConfig, screenWidthOf(scr), screenHeightOf(scr), Style.space(18))
+  }
+  function anchoredEdgeFor(scr) {
+    return ConfigStore.resolveAnchoredEdge(
+      dockBarConfig, configuredPosition, screenWidthOf(scr), screenHeightOf(scr), baseThicknessFor(scr)
+    )
+  }
+  function offsetsFor(scr) { return ConfigStore.resolveOffsetsPx(dockBarConfig, screenWidthOf(scr), screenHeightOf(scr)) }
+  function floatEdgeMarginFor(scr) {
+    return anchoredEdgeFor(scr).margin
+  }
+  function reserveInnerMarginFor(scr) {
+    var o = offsetsFor(scr)
+    var eff = anchoredEdgeFor(scr).edge
+    return eff === "top" ? o.bottom
+      : (eff === "bottom" ? o.top
+        : (eff === "left" ? o.right : o.left))
+  }
+
+  readonly property int barSize: ConfigStore.resolveThicknessPx(dockBarConfig, referenceScreenWidth, referenceScreenHeight, Style.space(18))
+  readonly property int floatEdgeMargin: floatEdgeMarginFor(null)
   readonly property bool reserveSpace: dockBarConfig.reserveSpace === true
   readonly property bool slideAnimationEnabled: dockBarConfig.slideAnimation !== false
   readonly property string slideDirection: ConfigStore.resolveSlideDirection(dockBarConfig, position)
-  readonly property int slideAnimationDuration: Number(dockBarConfig.slideDuration || 200)
+  readonly property int slideAnimationDuration: Math.max(0, Math.round(Number(dockBarConfig.slideDuration !== undefined ? dockBarConfig.slideDuration : 200)))
   readonly property bool fadeOnHide: dockBarConfig.fadeOnHide !== false
   readonly property string visibilityMode: String(dockBarConfig.visibilityMode || "manual")
   readonly property real autoHideDelaySec: Number(dockBarConfig.autoHideDelay !== undefined ? dockBarConfig.autoHideDelay : 2.0)
-  readonly property int autoHideDelayMs: Math.max(500, Math.round(autoHideDelaySec * 1000))
+  readonly property int autoHideDelayMs: Math.max(0, Math.round(autoHideDelaySec * 1000))
   readonly property bool hoverRevealMode: visibilityMode === "hover"
   readonly property bool timedToggleMode: visibilityMode === "timed"
   readonly property bool dockEnabled: dockBarConfig.dockEnabled === true
   readonly property string dockSection: String(dockBarConfig.dockSection || "left")
-  readonly property real dockIconScale: Number(dockBarConfig.dockIconScale || 0.62)
+  readonly property real dockIconScale: Number(dockBarConfig.dockIconScale !== undefined ? dockBarConfig.dockIconScale : 0.62)
+  readonly property real dockIconGapPercent: Number(dockBarConfig.dockIconGapPercent !== undefined ? dockBarConfig.dockIconGapPercent : 35)
   readonly property bool dockShowRunning: dockBarConfig.dockShowRunning !== false
   readonly property bool dockShowAppsButton: dockBarConfig.dockShowAppsButton !== false
   readonly property bool centeredFixedMode: String(dockBarConfig.lengthMode || "auto") !== "auto"
   readonly property string barAlignment: String(dockBarConfig.barAlignment || "center")
-  readonly property bool cornerTopLeft: dockBarConfig.cornerTopLeft !== false
-  readonly property bool cornerTopRight: dockBarConfig.cornerTopRight !== false
-  readonly property bool cornerBottomLeft: dockBarConfig.cornerBottomLeft !== false
-  readonly property bool cornerBottomRight: dockBarConfig.cornerBottomRight !== false
+  readonly property string cornerTopLeft: ConfigStore.normalizeCornerMode(dockBarConfig.cornerTopLeft, dockBarConfig.unroundedCornerStyle, "in")
+  readonly property string cornerTopRight: ConfigStore.normalizeCornerMode(dockBarConfig.cornerTopRight, dockBarConfig.unroundedCornerStyle, "in")
+  readonly property string cornerBottomLeft: ConfigStore.normalizeCornerMode(dockBarConfig.cornerBottomLeft, dockBarConfig.unroundedCornerStyle, "in")
+  readonly property string cornerBottomRight: ConfigStore.normalizeCornerMode(dockBarConfig.cornerBottomRight, dockBarConfig.unroundedCornerStyle, "in")
 
   // Extra length along the bar currently hidden inside hover-reveal widgets
   // (system tray drawer, inactive indicators) so the pill length, dock size,
@@ -1117,8 +1249,10 @@ Item {
   // the cutout is this panel's minimum sensible top-bar height. An
   // intentionally taller bar still wins.
   function thicknessFor(screen) {
-    if (root.vertical || !screen) return root.barSize
-    return Math.max(root.barSize, BarModel.notchFloor(root.displayCutouts, root.position, screen.name, screen.width, screen.height, screen.devicePixelRatio, root.panelModeFor(screen), Style.bar.notchHeight))
+    var base = baseThicknessFor(screen)
+    if (root.vertical || !screen) return base
+    var edge = anchoredEdgeFor(screen).edge
+    return Math.max(base, BarModel.notchFloor(root.displayCutouts, edge, screen.name, screen.width, screen.height, screen.devicePixelRatio, root.panelModeFor(screen), Style.bar.notchHeight))
   }
 
   // Each screen's outer bar span (pill thickness + floating edge gap), by screen
@@ -1127,7 +1261,7 @@ Item {
   readonly property var screenBarSizes: {
     var sizes = ({})
     var screens = Quickshell.screens
-    for (var i = 0; i < screens.length; i++) sizes[screens[i].name] = root.thicknessFor(screens[i]) + root.floatEdgeMargin
+    for (var i = 0; i < screens.length; i++) sizes[screens[i].name] = root.thicknessFor(screens[i]) + root.floatEdgeMarginFor(screens[i])
     return sizes
   }
 
@@ -1148,7 +1282,7 @@ Item {
   function applyBarConfig() {
     var config = Util.isPlainObject(barConfig) ? barConfig : fallbackBarConfig
 
-    position = normalizePosition(config.position)
+    configuredPosition = normalizePosition(config.position)
     // opaque, glassy or none; a config from before background says
     // transparent instead.
     var look = config.background || (config.transparent === false ? "opaque" : "none")
@@ -2401,8 +2535,11 @@ Item {
       ? (root.barHidden || !barWindow.hoverRevealed)
       : root.barHidden
     exclusionMode: root.reserveSpace && !root.hoverRevealMode && !root.timedToggleMode && !barSurfaceHidden ? ExclusionMode.Normal : ExclusionMode.Ignore
-    exclusiveZone: root.reserveSpace && !root.hoverRevealMode && !root.timedToggleMode && !barSurfaceHidden ? (surfaceSpan + root.reserveInnerMargin) : 0
+    exclusiveZone: root.reserveSpace && !root.hoverRevealMode && !root.timedToggleMode && !barSurfaceHidden
+      ? Math.min(surfaceSpan + barWindow.reserveInnerMargin, Math.max(barWindow.thickness, Math.round((root.vertical ? root.screenWidthOf(screen) : root.screenHeightOf(screen)) * 0.5)))
+      : 0
 
+    readonly property Item stripItem: barStrip
     readonly property var activeDockStrip: barContentLoader.item ? barContentLoader.item.dockStrip : null
     readonly property bool dockDragging: !!(activeDockStrip && activeDockStrip.busy)
     property bool externalDragHover: false
@@ -2562,8 +2699,20 @@ Item {
       onTriggered: barWindow.cutoutWaitOver = true
     }
 
-    // The same thickness the bar publishes for its screen (screenBarSizes).
+    // The same thickness and relative spacing the bar publishes for this screen.
     readonly property int thickness: root.thicknessFor(screen)
+    readonly property var screenOffsets: root.offsetsFor(screen)
+    readonly property int edgeOffsetTop: screenOffsets.top
+    readonly property int edgeOffsetRight: screenOffsets.right
+    readonly property int edgeOffsetBottom: screenOffsets.bottom
+    readonly property int edgeOffsetLeft: screenOffsets.left
+    readonly property int floatEdgeMargin: root.floatEdgeMarginFor(screen)
+    readonly property int reserveInnerMargin: root.reserveInnerMarginFor(screen)
+    readonly property int alongStartMargin: root.vertical ? edgeOffsetTop : edgeOffsetLeft
+    readonly property int alongEndMargin: root.vertical ? edgeOffsetBottom : edgeOffsetRight
+    readonly property int pillSectionGap: ConfigStore.resolveSectionGapPx(root.dockBarConfig, thickness)
+    readonly property int pillEndPadding: ConfigStore.resolveEndPaddingPx(root.dockBarConfig, thickness)
+    readonly property int pillBorderWidth: ConfigStore.resolveBorderWidthPx(root.dockBarConfig, thickness)
 
     // The surface is the strip and nothing more: a drag that strays off it
     // keeps the pointer because the compositor holds a pressed surface's
@@ -2581,7 +2730,7 @@ Item {
     // bar that waits for its notch floor maps at it.
     property string surfaceEdge: root.position
     property int surfaceThickness: thickness
-    property int surfaceEdgeMargin: root.floatEdgeMargin
+    property int surfaceEdgeMargin: barWindow.floatEdgeMargin
     readonly property int surfaceSpan: surfaceThickness + surfaceEdgeMargin
     readonly property bool surfaceVertical: surfaceEdge === "left" || surfaceEdge === "right"
     implicitWidth: surfaceVertical ? surfaceSpan : 0
@@ -2594,12 +2743,12 @@ Item {
     property int settleFrames: 0
     // A binding, so the strip is clear in the next frame whatever order the
     // position and thickness handlers run in.
-    readonly property bool resizeDue: presented && (root.vertical !== surfaceVertical || thickness !== surfaceThickness || root.floatEdgeMargin !== surfaceEdgeMargin)
+    readonly property bool resizeDue: presented && (root.vertical !== surfaceVertical || root.position !== surfaceEdge || thickness !== surfaceThickness || barWindow.floatEdgeMargin !== surfaceEdgeMargin)
 
     function holdSurface() {
       surfaceEdge = root.position
       surfaceThickness = thickness
-      surfaceEdgeMargin = root.floatEdgeMargin
+      surfaceEdgeMargin = barWindow.floatEdgeMargin
     }
 
     function finishSettle() {
@@ -2631,10 +2780,10 @@ Item {
 
     Component.onCompleted: if (!cutoutPending) cutoutWaitOver = true
     onThicknessChanged: followLater.restart()
+    onFloatEdgeMarginChanged: followLater.restart()
     Connections {
       target: root
       function onPositionChanged() { followLater.restart() }
-      function onFloatEdgeMarginChanged() { followLater.restart() }
       function onVisibilityModeChanged() {
         if (root.hoverRevealMode) {
           barWindow.hoverRevealed = true
@@ -2764,13 +2913,13 @@ Item {
       height: root.vertical ? triggerLength : triggerThickness
       x: root.vertical
         ? (root.position === "right" ? parent.width - width : 0)
-        : (root.barAlignment === "start" ? Math.max(0, Math.min(parent.width - width, root.edgeOffsetLeft))
-          : (root.barAlignment === "end" ? Math.max(0, parent.width - width - root.edgeOffsetRight)
-            : Math.round(root.edgeOffsetLeft + (parent.width - root.edgeOffsetLeft - root.edgeOffsetRight - width) / 2)))
+        : (root.barAlignment === "start" ? Math.max(0, Math.min(parent.width - width, barWindow.edgeOffsetLeft))
+          : (root.barAlignment === "end" ? Math.max(0, parent.width - width - barWindow.edgeOffsetRight)
+            : Math.max(0, Math.min(parent.width - width, Math.round(barWindow.edgeOffsetLeft + (parent.width - barWindow.edgeOffsetLeft - barWindow.edgeOffsetRight - width) / 2)))))
       y: root.vertical
-        ? (root.barAlignment === "start" ? Math.max(0, Math.min(parent.height - height, root.edgeOffsetTop))
-          : (root.barAlignment === "end" ? Math.max(0, parent.height - height - root.edgeOffsetBottom)
-            : Math.round(root.edgeOffsetTop + (parent.height - root.edgeOffsetTop - root.edgeOffsetBottom - height) / 2)))
+        ? (root.barAlignment === "start" ? Math.max(0, Math.min(parent.height - height, barWindow.edgeOffsetTop))
+          : (root.barAlignment === "end" ? Math.max(0, parent.height - height - barWindow.edgeOffsetBottom)
+            : Math.max(0, Math.min(parent.height - height, Math.round(barWindow.edgeOffsetTop + (parent.height - barWindow.edgeOffsetTop - barWindow.edgeOffsetBottom - height) / 2)))))
         : (root.position === "bottom" ? parent.height - height : 0)
 
       HoverHandler {
@@ -2784,7 +2933,16 @@ Item {
       }
     }
 
-    readonly property real maxPillLength: Math.max(barWindow.thickness, (root.vertical ? barWindow.height : barWindow.width) - root.alongStartMargin - root.alongEndMargin)
+    readonly property var baseCornerRadii: ConfigStore.resolveCornerRadii(root.dockBarConfig, barWindow.thickness)
+    readonly property var outerFlares: ConfigStore.resolveOuterFlareMargins(root.dockBarConfig, baseCornerRadii, root.vertical)
+    readonly property real outerAlongStart: root.vertical ? outerFlares.top : outerFlares.left
+    readonly property real outerAlongEnd: root.vertical ? outerFlares.bottom : outerFlares.right
+    readonly property real maxPillLength: Math.max(
+      barWindow.thickness,
+      (root.vertical ? barWindow.height : barWindow.width)
+        - barWindow.alongStartMargin - barWindow.alongEndMargin
+        - barWindow.outerAlongStart - barWindow.outerAlongEnd
+    )
     readonly property real rawPillLength: barContentLoader.item ? Number(barContentLoader.item.contentExtent || 0) : 0
     readonly property real targetPillLength: ConfigStore.resolvePillLength(root.dockBarConfig, rawPillLength, maxPillLength, barWindow.thickness)
 
@@ -2797,28 +2955,49 @@ Item {
       }
       readonly property real visibleAlpha: root.fadeOnHide ? Math.max(0, 1 - barWindow.hideProgress) : 1
 
-      opacity: (barWindow.settle === "" && !barWindow.resizeDue && (!root.brokenWidgetSnapshot || root.widgetRepairTimedOut)) ? visibleAlpha : 0
-      readonly property real pillRadius: ConfigStore.resolveRadius(root.dockBarConfig, Math.min(width, height), Style.space(root.dockBarConfig.cornerRadius !== undefined ? Number(root.dockBarConfig.cornerRadius) : 28))
-      readonly property real topLeftRadius: root.cornerTopLeft ? pillRadius : 0
-      readonly property real topRightRadius: root.cornerTopRight ? pillRadius : 0
-      readonly property real bottomLeftRadius: root.cornerBottomLeft ? pillRadius : 0
-      readonly property real bottomRightRadius: root.cornerBottomRight ? pillRadius : 0
+      opacity: (barWindow.settle === "" && !barWindow.resizeDue && (!root.brokenWidgetSnapshot || root.widgetRepairTimedOut))
+        ? (visibleAlpha * (root.barMoveActive && root.sameScreen(root.barMoveScreen, barWindow.screen) ? 0.3 : 1))
+        : 0
+      readonly property var cornerRadii: ConfigStore.resolveCornerRadii(root.dockBarConfig, Math.min(width, height))
+      readonly property real topLeftRadius: root.cornerTopLeft === "in" ? cornerRadii.topLeft : 0
+      readonly property real topRightRadius: root.cornerTopRight === "in" ? cornerRadii.topRight : 0
+      readonly property real bottomLeftRadius: root.cornerBottomLeft === "in" ? cornerRadii.bottomLeft : 0
+      readonly property real bottomRightRadius: root.cornerBottomRight === "in" ? cornerRadii.bottomRight : 0
+      readonly property var outerFlares: ConfigStore.resolveOuterFlareMargins(root.dockBarConfig, cornerRadii, root.vertical, width, height)
+      readonly property bool hasOuterCurve: outerFlares.active
+      readonly property real flareBoxWidth: width + outerFlares.left + outerFlares.right
+      readonly property real flareBoxHeight: height + outerFlares.top + outerFlares.bottom
+      readonly property string silhouettePath: hasOuterCurve
+        ? ConfigStore.pillSilhouettePath(
+            width, height, cornerRadii, root.vertical,
+            root.cornerTopLeft, root.cornerTopRight,
+            root.cornerBottomRight, root.cornerBottomLeft,
+            0
+          )
+        : ""
 
       width: root.vertical ? barWindow.thickness : barWindow.targetPillLength
       height: root.vertical ? barWindow.targetPillLength : barWindow.thickness
-      readonly property real restX: root.vertical
-        ? (root.position === "right" ? parent.width - width - root.edgeOffsetRight : root.edgeOffsetLeft)
-        : (root.barAlignment === "start" ? root.edgeOffsetLeft
-          : (root.barAlignment === "end" ? parent.width - width - root.edgeOffsetRight
-            : root.edgeOffsetLeft + (parent.width - root.edgeOffsetLeft - root.edgeOffsetRight - width) / 2))
-      readonly property real restY: root.vertical
-        ? (root.barAlignment === "start" ? root.edgeOffsetTop
-          : (root.barAlignment === "end" ? parent.height - height - root.edgeOffsetBottom
-            : root.edgeOffsetTop + (parent.height - root.edgeOffsetTop - root.edgeOffsetBottom - height) / 2))
-        : (root.position === "bottom" ? parent.height - height - root.edgeOffsetBottom : root.edgeOffsetTop)
+      readonly property real minRestX: !root.vertical && flareBoxWidth <= parent.width ? outerFlares.left : 0
+      readonly property real maxRestX: Math.max(minRestX, parent.width - width - (!root.vertical && flareBoxWidth <= parent.width ? outerFlares.right : 0))
+      readonly property real minRestY: root.vertical && flareBoxHeight <= parent.height ? outerFlares.top : 0
+      readonly property real maxRestY: Math.max(minRestY, parent.height - height - (root.vertical && flareBoxHeight <= parent.height ? outerFlares.bottom : 0))
+      readonly property real rawRestX: root.vertical
+        ? (root.position === "right" ? parent.width - width - barWindow.floatEdgeMargin : barWindow.floatEdgeMargin)
+        : (root.barAlignment === "start" ? barWindow.edgeOffsetLeft + outerFlares.left
+          : (root.barAlignment === "end" ? parent.width - width - barWindow.edgeOffsetRight - outerFlares.right
+            : barWindow.edgeOffsetLeft + outerFlares.left + (parent.width - barWindow.edgeOffsetLeft - barWindow.edgeOffsetRight - outerFlares.left - outerFlares.right - width) / 2))
+      readonly property real rawRestY: root.vertical
+        ? (root.barAlignment === "start" ? barWindow.edgeOffsetTop + outerFlares.top
+          : (root.barAlignment === "end" ? parent.height - height - barWindow.edgeOffsetBottom - outerFlares.bottom
+            : barWindow.edgeOffsetTop + outerFlares.top + (parent.height - barWindow.edgeOffsetTop - barWindow.edgeOffsetBottom - outerFlares.top - outerFlares.bottom - height) / 2))
+        : (root.position === "bottom" ? parent.height - height - barWindow.floatEdgeMargin : barWindow.floatEdgeMargin)
+      readonly property real restX: Math.max(minRestX, Math.min(maxRestX, rawRestX))
+      readonly property real restY: Math.max(minRestY, Math.min(maxRestY, rawRestY))
+      readonly property real slideExtraMargin: Math.max(outerFlares.left, outerFlares.right, outerFlares.top, outerFlares.bottom)
       readonly property var slideOffset: ConfigStore.resolveSlideOffset(
         root.slideDirection, barWindow.hideProgress,
-        restX, restY, width, height, parent.width, parent.height, Style.space(6)
+        restX, restY, width, height, parent.width, parent.height, Style.space(6) + slideExtraMargin
       )
       x: Math.round(restX + slideOffset.x)
       y: Math.round(restY + slideOffset.y)
@@ -2839,11 +3018,149 @@ Item {
 
       Rectangle {
         anchors.fill: parent
+        visible: !barStrip.hasOuterCurve
         topLeftRadius: barStrip.topLeftRadius
         topRightRadius: barStrip.topRightRadius
         bottomLeftRadius: barStrip.bottomLeftRadius
         bottomRightRadius: barStrip.bottomRightRadius
         color: root.pillBackgroundColor
+      }
+
+      // Lazy-loaded concave outer-curve background silhouette so default
+      // straight corners allocate zero Shape/CurveRenderer resources.
+      Loader {
+        id: barOuterBgLoader
+        x: -barStrip.outerFlares.left
+        y: -barStrip.outerFlares.top
+        width: barStrip.flareBoxWidth
+        height: barStrip.flareBoxHeight
+        active: barStrip.hasOuterCurve
+        sourceComponent: Shape {
+          anchors.fill: parent
+          preferredRendererType: Shape.CurveRenderer
+
+          ShapePath {
+            fillColor: root.pillBackgroundColor
+            strokeWidth: 0
+            strokeColor: "transparent"
+
+            PathSvg {
+              path: barStrip.silhouettePath
+            }
+          }
+        }
+      }
+
+      // Lazy-loaded rounded background image layer so bars without an image
+      // incur zero GPU texture/mask overhead. Opacity applies strictly to the
+      // background image and never dims bar icons, text, or dock apps.
+      // Keep the straight Rectangle mask and lazy outer-curve Shape mask as
+      // separate layered items (never toggling child visibility/Loaders inside
+      // a single visible:false layer, which leaves Qt 6.12's FBO mask empty
+      // when transitioning from outer curves back to all-rounded corners).
+      Loader {
+        id: barBgImageLoader
+        x: -barStrip.outerFlares.left
+        y: -barStrip.outerFlares.top
+        width: barStrip.flareBoxWidth
+        height: barStrip.flareBoxHeight
+        active: root.hasBackgroundImage
+        sourceComponent: Item {
+          anchors.fill: parent
+
+          Rectangle {
+            id: barBgImageRectMask
+            anchors.fill: parent
+            visible: false
+            layer.enabled: true
+            layer.smooth: true
+            topLeftRadius: barStrip.topLeftRadius
+            topRightRadius: barStrip.topRightRadius
+            bottomLeftRadius: barStrip.bottomLeftRadius
+            bottomRightRadius: barStrip.bottomRightRadius
+            color: "black"
+          }
+
+          Loader {
+            id: barBgImageOuterMaskLoader
+            anchors.fill: parent
+            active: barStrip.hasOuterCurve
+            sourceComponent: Item {
+              anchors.fill: parent
+              visible: false
+              layer.enabled: true
+              layer.smooth: true
+
+              Shape {
+                anchors.fill: parent
+                preferredRendererType: Shape.CurveRenderer
+
+                ShapePath {
+                  fillColor: "black"
+                  strokeWidth: 0
+                  strokeColor: "transparent"
+
+                  PathSvg {
+                    path: barStrip.silhouettePath
+                  }
+                }
+              }
+            }
+          }
+
+          Image {
+            id: barBgImage
+            anchors.fill: parent
+            visible: false
+            clip: true
+            source: root.backgroundImageUrl
+            fillMode: Image.PreserveAspectCrop
+            asynchronous: true
+            cache: false
+            smooth: true
+          }
+
+          MultiEffect {
+            anchors.fill: parent
+            visible: barBgImage.status === Image.Ready && root.backgroundImageOpacity > 0
+            source: barBgImage
+            maskEnabled: true
+            maskSource: barStrip.hasOuterCurve && barBgImageOuterMaskLoader.item
+              ? barBgImageOuterMaskLoader.item
+              : barBgImageRectMask
+            maskThresholdMin: 0.5
+            maskSpreadAtMin: 1.0
+            opacity: root.backgroundImageOpacity
+          }
+        }
+      }
+
+      // Optional pill border framing both color and image layers while keeping
+      // bar icons and text above the border completely unoccluded.
+      BarBorderOverlay {
+        x: -barStrip.outerFlares.left
+        y: -barStrip.outerFlares.top
+        width: barStrip.flareBoxWidth
+        height: barStrip.flareBoxHeight
+        borderStyle: root.borderStyle
+        borderColor: root.effectiveBorderColor
+        borderOpacity: root.borderOpacity * Math.max(0, 1 - root.consoleBlend)
+        borderWidth: barWindow.pillBorderWidth
+        topLeftRadius: barStrip.topLeftRadius
+        topRightRadius: barStrip.topRightRadius
+        bottomLeftRadius: barStrip.bottomLeftRadius
+        bottomRightRadius: barStrip.bottomRightRadius
+        vertical: root.vertical
+        bodyWidth: barStrip.width
+        bodyHeight: barStrip.height
+        cornerTopLeftRadius: barStrip.cornerRadii.topLeft
+        cornerTopRightRadius: barStrip.cornerRadii.topRight
+        cornerBottomLeftRadius: barStrip.cornerRadii.bottomLeft
+        cornerBottomRightRadius: barStrip.cornerRadii.bottomRight
+        cornerTopLeft: root.cornerTopLeft
+        cornerTopRight: root.cornerTopRight
+        cornerBottomLeft: root.cornerBottomLeft
+        cornerBottomRight: root.cornerBottomRight
       }
 
       // Fills a clear or translucent bar with the theme background while the
@@ -2856,8 +3173,32 @@ Item {
         bottomLeftRadius: barStrip.bottomLeftRadius
         bottomRightRadius: barStrip.bottomRightRadius
         color: root.background
-        visible: opacity > 0 && root.pillBackgroundAlpha < root.background.a
+        visible: !barStrip.hasOuterCurve && opacity > 0 && (root.pillBackgroundAlpha < root.background.a || root.hasCustomBackgroundColor || root.hasBackgroundImage || root.borderStyle !== "none")
         opacity: root.consoleBlend
+      }
+
+      Loader {
+        x: -barStrip.outerFlares.left
+        y: -barStrip.outerFlares.top
+        width: barStrip.flareBoxWidth
+        height: barStrip.flareBoxHeight
+        active: barStrip.hasOuterCurve && root.consoleBlend > 0
+          && (root.pillBackgroundAlpha < root.background.a || root.hasCustomBackgroundColor || root.hasBackgroundImage || root.borderStyle !== "none")
+        sourceComponent: Shape {
+          anchors.fill: parent
+          preferredRendererType: Shape.CurveRenderer
+          opacity: root.consoleBlend
+
+          ShapePath {
+            fillColor: root.background
+            strokeWidth: 0
+            strokeColor: "transparent"
+
+            PathSvg {
+              path: barStrip.silhouettePath
+            }
+          }
+        }
       }
 
       Loader {
@@ -2872,6 +3213,9 @@ Item {
 
       visible: root.tooltipShown && root.tooltipTarget !== null && root.tooltipText !== "" && root.targetBelongsToWindow(root.tooltipTarget, barWindow)
       color: "transparent"
+      // Purely visual: never intercept pointer hover or clicks (prevents a
+      // tooltip near a screen edge from stealing hover and collapsing the tray).
+      mask: Region {}
       implicitWidth: Math.ceil(tooltipBubble.implicitWidth)
       implicitHeight: Math.ceil(tooltipBubble.implicitHeight)
 
@@ -2900,23 +3244,34 @@ Item {
 
           var popupWidth = tooltipWindow.implicitWidth
           var popupHeight = tooltipWindow.implicitHeight
-          var localX = target.width / 2 - popupWidth / 2
-          var localY = target.height + 6
-
-          if (root.position === "bottom") {
-            localY = -popupHeight - 6
-          } else if (root.position === "left") {
-            localX = target.width + 6
-            localY = target.height / 2 - popupHeight / 2
-          } else if (root.position === "right") {
-            localX = -popupWidth - 6
-            localY = target.height / 2 - popupHeight / 2
-          }
-
-          var point = barWindow.contentItem.mapFromItem(target, localX, localY)
+          var scrW = barWindow.screen ? barWindow.screen.width : root.referenceScreenWidth
+          var scrH = barWindow.screen ? barWindow.screen.height : root.referenceScreenHeight
+          var winTop = root.position === "bottom" ? Math.max(0, scrH - barWindow.height) : 0
+          var winLeft = root.position === "right" ? Math.max(0, scrW - barWindow.width) : 0
+          var targetCenter = barWindow.contentItem.mapFromItem(target, target.width / 2, target.height / 2)
+          var useStrip = barStrip.width > 0 && barStrip.height > 0
+          var anchorItem = useStrip ? barStrip : target
+          var anchorOrigin = barWindow.contentItem.mapFromItem(anchorItem, 0, 0)
+          var pos = ConfigStore.resolveTooltipAnchor({
+            position: root.position,
+            targetCenterX: targetCenter.x,
+            targetCenterY: targetCenter.y,
+            stripX: anchorOrigin.x,
+            stripY: anchorOrigin.y,
+            stripWidth: anchorItem.width,
+            stripHeight: anchorItem.height,
+            popupWidth: popupWidth,
+            popupHeight: popupHeight,
+            windowLeft: winLeft,
+            windowTop: winTop,
+            screenWidth: scrW,
+            screenHeight: scrH,
+            gap: 6,
+            flipMargin: 10
+          })
           // qmllint disable unresolved-type
-          tooltipWindow.anchor.rect.x = Math.round(point.x)
-          tooltipWindow.anchor.rect.y = Math.round(point.y)
+          tooltipWindow.anchor.rect.x = pos.x
+          tooltipWindow.anchor.rect.y = pos.y
           // qmllint enable unresolved-type
         }
       }
@@ -2970,7 +3325,7 @@ Item {
           || (dockInCenterBegin && (centerBeginWidgetsTotal > 0 || centerTotal > 0 || centerEndWidgetsTotal > 0))
           || (dockInCenterEnd && (centerBeginWidgetsTotal > 0 || centerTotal > 0 || centerEndWidgetsTotal > 0))
           || (dockInRight && rightWidgetsTotal > 0)
-        ) ? Style.space(6) : 0
+        ) ? Math.round(barWindow.pillSectionGap * 0.6) : 0
 
         readonly property real leftTotal: leftWidgetsTotal + (dockInLeft ? dockExtent + dockAdjacentGap : 0)
         readonly property real centerBeginTotal: centerBeginWidgetsTotal + (dockInCenterBegin ? dockExtent + dockAdjacentGap : 0)
@@ -2980,14 +3335,14 @@ Item {
         // Cap the dock's visible extent to the remaining bar budget so overflowing
         // apps scroll inside the dock instead of squeezing other bar widgets out.
         readonly property real dockBudgetLength: String(root.dockBarConfig.lengthMode || "auto") === "fixed"
-          ? Math.round(barWindow.maxPillLength * Math.max(35, Math.min(100, Number(root.dockBarConfig.lengthPercent || 85))) / 100)
+          ? Math.round(barWindow.maxPillLength * Math.max(0, Math.min(100, Number(root.dockBarConfig.lengthPercent !== undefined ? root.dockBarConfig.lengthPercent : 85))) / 100)
           : barWindow.maxPillLength
         readonly property bool budgetHasLeft: leftWidgetsTotal > 0 || (dockInLeft && hDock.hasApps)
         readonly property bool budgetHasCenter: centerBeginWidgetsTotal > 0 || centerTotal > 0 || centerEndWidgetsTotal > 0 || ((dockInCenterBegin || dockInCenterEnd) && hDock.hasApps)
         readonly property bool budgetHasRight: rightWidgetsTotal > 0 || (dockInRight && hDock.hasApps)
-        readonly property real budgetGap1: budgetHasLeft && (budgetHasCenter || budgetHasRight) ? root.pillSectionGap : 0
-        readonly property real budgetGap2: budgetHasCenter && budgetHasRight ? root.pillSectionGap : 0
-        readonly property real nonDockReserved: root.pillEndPadding * 2
+        readonly property real budgetGap1: budgetHasLeft && (budgetHasCenter || budgetHasRight) ? barWindow.pillSectionGap : 0
+        readonly property real budgetGap2: budgetHasCenter && budgetHasRight ? barWindow.pillSectionGap : 0
+        readonly property real nonDockReserved: barWindow.pillEndPadding * 2
           + leftWidgetsTotal + centerBeginWidgetsTotal + centerTotal + centerEndWidgetsTotal
           + rightWidgetsTotal + budgetGap1 + budgetGap2 + dockAdjacentGap
         readonly property real maxDockExtent: Math.max(hDock.minVisibleExtent, Math.floor(dockBudgetLength - nonDockReserved))
@@ -2995,16 +3350,16 @@ Item {
         readonly property bool hasLeft: leftTotal > 0
         readonly property bool hasCenter: centerBeginTotal > 0 || centerTotal > 0 || centerEndTotal > 0
         readonly property bool hasRight: rightTotal > 0
-        readonly property real gap1: hasLeft && (hasCenter || hasRight) ? root.pillSectionGap : 0
-        readonly property real gap2: hasCenter && hasRight ? root.pillSectionGap : 0
+        readonly property real gap1: hasLeft && (hasCenter || hasRight) ? barWindow.pillSectionGap : 0
+        readonly property real gap2: hasCenter && hasRight ? barWindow.pillSectionGap : 0
 
-        readonly property real compactCenterBoxX: root.pillEndPadding + leftTotal + gap1 + centerBeginTotal
-        readonly property real contentExtent: compactCenterBoxX + centerTotal + centerEndTotal + gap2 + rightTotal + root.pillEndPadding
+        readonly property real compactCenterBoxX: barWindow.pillEndPadding + leftTotal + gap1 + centerBeginTotal
+        readonly property real contentExtent: compactCenterBoxX + centerTotal + centerEndTotal + gap2 + rightTotal + barWindow.pillEndPadding
 
         // In fixed/full length modes, keep the center box true-centered while
         // clamping safely between left and right sections.
-        readonly property real minCenterBoxX: root.pillEndPadding + leftTotal + gap1 + centerBeginTotal
-        readonly property real maxCenterBoxX: Math.max(minCenterBoxX, parent.width - root.pillEndPadding - rightTotal - gap2 - centerEndTotal - centerTotal)
+        readonly property real minCenterBoxX: barWindow.pillEndPadding + leftTotal + gap1 + centerBeginTotal
+        readonly property real maxCenterBoxX: Math.max(minCenterBoxX, parent.width - barWindow.pillEndPadding - rightTotal - gap2 - centerEndTotal - centerTotal)
         readonly property real trueCenterBoxX: Math.round((parent.width - centerTotal) / 2)
         readonly property real centerBoxTargetX: root.centeredFixedMode
           ? Math.max(minCenterBoxX, Math.min(maxCenterBoxX, trueCenterBoxX))
@@ -3018,7 +3373,7 @@ Item {
           id: leftModules
           window: barWindow
           pool: horizontalPool
-          x: root.pillEndPadding
+          x: barWindow.pillEndPadding
           y: Math.round((parent.height - height) / 2)
         }
 
@@ -3038,7 +3393,7 @@ Item {
           id: rightModules
           window: barWindow
           pool: horizontalPool
-          x: Math.round(parent.width - root.pillEndPadding - width)
+          x: Math.round(parent.width - barWindow.pillEndPadding - width)
           y: Math.round((parent.height - height) / 2)
         }
 
@@ -3049,6 +3404,7 @@ Item {
           barSize: barWindow.thickness
           dockEnabled: root.dockEnabled
           iconScale: root.dockIconScale
+          iconGapPercent: root.dockIconGapPercent
           showRunning: root.dockShowRunning
           showAppsButton: root.dockShowAppsButton
           maxAlongExtent: hBar.maxDockExtent
@@ -3056,10 +3412,10 @@ Item {
           // so rightWidgetsTotal cancels out algebraically with maxDockExtent while
           // hover-reveal drawers (tray/indicators) animate — zero ±1px wiggle.
           x: Math.round(
-            hBar.dockInLeft ? (root.pillEndPadding + hBar.leftWidgetsTotal + hBar.dockAdjacentGap)
+            hBar.dockInLeft ? (barWindow.pillEndPadding + hBar.leftWidgetsTotal + hBar.dockAdjacentGap)
             : hBar.dockInCenterBegin ? (hBar.centerBoxTargetX - hBar.centerBeginWidgetsTotal - hBar.dockAdjacentGap - hDock.alongExtent)
             : hBar.dockInCenterEnd ? (hBar.centerBoxTargetX + hBar.centerTotal + hBar.centerEndWidgetsTotal + hBar.dockAdjacentGap)
-            : (parent.width - root.pillEndPadding - hBar.rightWidgetsTotal - hBar.dockAdjacentGap - hDock.alongExtent)
+            : (parent.width - barWindow.pillEndPadding - hBar.rightWidgetsTotal - hBar.dockAdjacentGap - hDock.alongExtent)
           )
           y: Math.round((parent.height - height) / 2)
         }
@@ -3092,7 +3448,7 @@ Item {
           || (dockInCenterBegin && (centerBeginWidgetsTotal > 0 || centerTotal > 0 || centerEndWidgetsTotal > 0))
           || (dockInCenterEnd && (centerBeginWidgetsTotal > 0 || centerTotal > 0 || centerEndWidgetsTotal > 0))
           || (dockInRight && rightWidgetsTotal > 0)
-        ) ? Style.space(8) : 0
+        ) ? Math.round(barWindow.pillSectionGap * 0.6) : 0
 
         readonly property real leftTotal: leftWidgetsTotal + (dockInLeft ? dockExtent + dockAdjacentGap : 0)
         readonly property real centerBeginTotal: centerBeginWidgetsTotal + (dockInCenterBegin ? dockExtent + dockAdjacentGap : 0)
@@ -3102,9 +3458,9 @@ Item {
         readonly property bool budgetHasLeft: leftWidgetsTotal > 0 || (dockInLeft && vDock.hasApps)
         readonly property bool budgetHasCenter: centerBeginWidgetsTotal > 0 || centerTotal > 0 || centerEndWidgetsTotal > 0 || ((dockInCenterBegin || dockInCenterEnd) && vDock.hasApps)
         readonly property bool budgetHasRight: rightWidgetsTotal > 0 || (dockInRight && vDock.hasApps)
-        readonly property real budgetGap1: budgetHasLeft && (budgetHasCenter || budgetHasRight) ? root.pillSectionGap : 0
-        readonly property real budgetGap2: budgetHasCenter && budgetHasRight ? root.pillSectionGap : 0
-        readonly property real nonDockReserved: root.pillEndPadding * 2
+        readonly property real budgetGap1: budgetHasLeft && (budgetHasCenter || budgetHasRight) ? barWindow.pillSectionGap : 0
+        readonly property real budgetGap2: budgetHasCenter && budgetHasRight ? barWindow.pillSectionGap : 0
+        readonly property real nonDockReserved: barWindow.pillEndPadding * 2
           + leftWidgetsTotal + centerBeginWidgetsTotal + centerTotal + centerEndWidgetsTotal
           + rightWidgetsTotal + budgetGap1 + budgetGap2 + dockAdjacentGap
 
@@ -3113,7 +3469,7 @@ Item {
         // to screen height when needed to fit a usable dock instead of crushing it
         // down to a single clipped icon.
         readonly property real fixedBudgetLength: Math.round(
-          barWindow.maxPillLength * Math.max(35, Math.min(100, Number(root.dockBarConfig.lengthPercent || 85))) / 100
+          barWindow.maxPillLength * Math.max(0, Math.min(100, Number(root.dockBarConfig.lengthPercent !== undefined ? root.dockBarConfig.lengthPercent : 85))) / 100
         )
         readonly property real minComfortableDock: vDock.hasApps
           ? Math.min(vDock.appsButtonExtent + vDock.appsContentExtent, vDock.appsButtonExtent + vDock.slotAlong * 6)
@@ -3127,14 +3483,14 @@ Item {
         readonly property bool hasLeft: leftTotal > 0
         readonly property bool hasCenter: centerBeginTotal > 0 || centerTotal > 0 || centerEndTotal > 0
         readonly property bool hasRight: rightTotal > 0
-        readonly property real gap1: hasLeft && (hasCenter || hasRight) ? root.pillSectionGap : 0
-        readonly property real gap2: hasCenter && hasRight ? root.pillSectionGap : 0
+        readonly property real gap1: hasLeft && (hasCenter || hasRight) ? barWindow.pillSectionGap : 0
+        readonly property real gap2: hasCenter && hasRight ? barWindow.pillSectionGap : 0
 
-        readonly property real compactCenterBoxY: root.pillEndPadding + leftTotal + gap1 + centerBeginTotal
-        readonly property real contentExtent: compactCenterBoxY + centerTotal + centerEndTotal + gap2 + rightTotal + root.pillEndPadding
+        readonly property real compactCenterBoxY: barWindow.pillEndPadding + leftTotal + gap1 + centerBeginTotal
+        readonly property real contentExtent: compactCenterBoxY + centerTotal + centerEndTotal + gap2 + rightTotal + barWindow.pillEndPadding
 
-        readonly property real minCenterBoxY: root.pillEndPadding + leftTotal + gap1 + centerBeginTotal
-        readonly property real maxCenterBoxY: Math.max(minCenterBoxY, parent.height - root.pillEndPadding - rightTotal - gap2 - centerEndTotal - centerTotal)
+        readonly property real minCenterBoxY: barWindow.pillEndPadding + leftTotal + gap1 + centerBeginTotal
+        readonly property real maxCenterBoxY: Math.max(minCenterBoxY, parent.height - barWindow.pillEndPadding - rightTotal - gap2 - centerEndTotal - centerTotal)
         readonly property real trueCenterBoxY: Math.round((parent.height - centerTotal) / 2)
         readonly property real centerBoxTargetY: root.centeredFixedMode
           ? Math.max(minCenterBoxY, Math.min(maxCenterBoxY, trueCenterBoxY))
@@ -3149,7 +3505,7 @@ Item {
           window: barWindow
           pool: verticalPool
           x: Math.round((parent.width - width) / 2)
-          y: root.pillEndPadding
+          y: barWindow.pillEndPadding
         }
 
         CenterSections {
@@ -3169,7 +3525,7 @@ Item {
           window: barWindow
           pool: verticalPool
           x: Math.round((parent.width - width) / 2)
-          y: Math.round(parent.height - root.pillEndPadding - height)
+          y: Math.round(parent.height - barWindow.pillEndPadding - height)
         }
 
         DockStrip {
@@ -3179,6 +3535,7 @@ Item {
           barSize: barWindow.thickness
           dockEnabled: root.dockEnabled
           iconScale: root.dockIconScale
+          iconGapPercent: root.dockIconGapPercent
           showRunning: root.dockShowRunning
           showAppsButton: root.dockShowAppsButton
           maxAlongExtent: vBar.maxDockExtent
@@ -3186,10 +3543,10 @@ Item {
           // Compute synchronously from region totals so tray/indicator drawer
           // animations never cause a 1-frame layout lag or ±1px wiggle.
           y: Math.round(
-            vBar.dockInLeft ? (root.pillEndPadding + vBar.leftWidgetsTotal + vBar.dockAdjacentGap)
+            vBar.dockInLeft ? (barWindow.pillEndPadding + vBar.leftWidgetsTotal + vBar.dockAdjacentGap)
             : vBar.dockInCenterBegin ? (vBar.centerBoxTargetY - vBar.centerBeginWidgetsTotal - vBar.dockAdjacentGap - vDock.alongExtent)
             : vBar.dockInCenterEnd ? (vBar.centerBoxTargetY + vBar.centerTotal + vBar.centerEndWidgetsTotal + vBar.dockAdjacentGap)
-            : (parent.height - root.pillEndPadding - vBar.rightWidgetsTotal - vBar.dockAdjacentGap - vDock.alongExtent)
+            : (parent.height - barWindow.pillEndPadding - vBar.rightWidgetsTotal - vBar.dockAdjacentGap - vDock.alongExtent)
           )
         }
       }
@@ -3400,6 +3757,35 @@ Item {
     id: moveGhostWindow
 
     required property var ghostScreen
+    readonly property var pl: root.barMovePlacement
+    readonly property bool hasGhost: !!pl && pl.width > 0 && pl.height > 0
+    readonly property var fl: hasGhost ? (pl.vertical ? root.barMoveFlaresVert : root.barMoveFlaresHoriz) : null
+    readonly property bool hasOuter: !!(fl && fl.active)
+    readonly property var ghostRadii: hasGhost
+      ? ConfigStore.resolveCornerRadii(root.dockBarConfig, Math.min(pl.width, pl.height))
+      : ({ topLeft: 0, topRight: 0, bottomLeft: 0, bottomRight: 0 })
+    readonly property bool snappedAny: hasGhost && (pl.snapX !== "" || pl.snapY !== "")
+    readonly property color ghostStrokeColor: snappedAny ? Commons.Color.accent : root.barForeground
+    readonly property color ghostFillColor: root.transparent
+      ? Util.alpha(snappedAny ? Commons.Color.accent : root.barForeground, 0.22)
+      : Util.alpha(root.effectiveBaseBackground, 0.72)
+    readonly property string ghostPath: hasGhost && hasOuter
+      ? ConfigStore.pillSilhouettePath(
+          pl.width, pl.height, ghostRadii, pl.vertical,
+          root.cornerTopLeft, root.cornerTopRight,
+          root.cornerBottomRight, root.cornerBottomLeft,
+          0
+        )
+      : ""
+    readonly property string ghostStrokePath: hasGhost && hasOuter
+      ? ConfigStore.pillSilhouettePath(
+          pl.width, pl.height, ghostRadii, pl.vertical,
+          root.cornerTopLeft, root.cornerTopRight,
+          root.cornerBottomRight, root.cornerBottomLeft,
+          1
+        )
+      : ""
+
     visible: root.barMoveActive && root.sameScreen(root.barMoveScreen, ghostScreen)
     color: "transparent"
     exclusionMode: ExclusionMode.Ignore
@@ -3414,35 +3800,153 @@ Item {
       right: true
     }
 
-    // Visual-only preview of the candidate edge. Keep the input region empty
-    // so the overlay never steals the gesture area's active pointer grab.
+    // Visual-only live preview of the dragged pill and magnetic snap guides.
+    // Keep the input region empty so the overlay never steals the active grab.
     mask: Region {}
 
-    // One fixed-geometry slab per edge, crossfaded on candidate changes.
-    // Resizing a single slab between edges repaints mid-transition and
-    // flickers; fading between static ones does not.
-    Repeater {
-      model: ["top", "bottom", "left", "right"]
+    // Vertical magnetic snap guide (Left edge / Center / Right edge).
+    Rectangle {
+      visible: moveGhostWindow.hasGhost && moveGhostWindow.pl.guideX >= 0
+      x: moveGhostWindow.hasGhost ? moveGhostWindow.pl.guideX : 0
+      y: 0
+      width: Math.max(1, Style.space(1))
+      height: parent.height
+      color: Util.alpha(Commons.Color.accent, 0.65)
+    }
 
-      BorderSurface {
-        id: edgeSlab
+    // Horizontal magnetic snap guide (Top edge / Center / Bottom edge).
+    Rectangle {
+      visible: moveGhostWindow.hasGhost && moveGhostWindow.pl.guideY >= 0
+      x: 0
+      y: moveGhostWindow.hasGhost ? moveGhostWindow.pl.guideY : 0
+      width: parent.width
+      height: Math.max(1, Style.space(1))
+      color: Util.alpha(Commons.Color.accent, 0.65)
+    }
 
-        required property string modelData
-        readonly property bool edgeVertical: modelData === "left" || modelData === "right"
-        readonly property int edgeSize: edgeVertical ? Style.bar.sizeVertical : Style.bar.sizeHorizontal
+    // Live floating pill ghost matching the bar's actual size, orientation, and corners.
+    Item {
+      id: ghostPill
+      visible: moveGhostWindow.hasGhost
+      x: moveGhostWindow.hasGhost ? moveGhostWindow.pl.x : 0
+      y: moveGhostWindow.hasGhost ? moveGhostWindow.pl.y : 0
+      width: moveGhostWindow.hasGhost ? moveGhostWindow.pl.width : 0
+      height: moveGhostWindow.hasGhost ? moveGhostWindow.pl.height : 0
 
-        x: modelData === "right" ? parent.width - edgeSize : 0
-        y: modelData === "bottom" ? parent.height - edgeSize : 0
-        width: edgeVertical ? edgeSize : parent.width
-        height: edgeVertical ? parent.height : edgeSize
-        color: root.transparent ? "transparent" : root.background
-        borderSpec: Border.flat(root.barForeground, 1)
-        visible: opacity > 0
-        opacity: root.barMoveCandidate === modelData ? (root.transparent ? 0.45 : 0.7) : 0
+      Rectangle {
+        anchors.fill: parent
+        visible: !moveGhostWindow.hasOuter
+        topLeftRadius: root.cornerTopLeft === "in" ? moveGhostWindow.ghostRadii.topLeft : 0
+        topRightRadius: root.cornerTopRight === "in" ? moveGhostWindow.ghostRadii.topRight : 0
+        bottomLeftRadius: root.cornerBottomLeft === "in" ? moveGhostWindow.ghostRadii.bottomLeft : 0
+        bottomRightRadius: root.cornerBottomRight === "in" ? moveGhostWindow.ghostRadii.bottomRight : 0
+        color: moveGhostWindow.ghostFillColor
+        border.width: Math.max(1, Style.space(2))
+        border.color: moveGhostWindow.ghostStrokeColor
+      }
 
-        Behavior on opacity {
-          NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
+      Loader {
+        x: moveGhostWindow.fl ? -moveGhostWindow.fl.left : 0
+        y: moveGhostWindow.fl ? -moveGhostWindow.fl.top : 0
+        width: ghostPill.width + (moveGhostWindow.fl ? (moveGhostWindow.fl.left + moveGhostWindow.fl.right) : 0)
+        height: ghostPill.height + (moveGhostWindow.fl ? (moveGhostWindow.fl.top + moveGhostWindow.fl.bottom) : 0)
+        active: moveGhostWindow.hasGhost && moveGhostWindow.hasOuter
+        sourceComponent: Shape {
+          anchors.fill: parent
+          preferredRendererType: Shape.CurveRenderer
+
+          ShapePath {
+            fillColor: moveGhostWindow.ghostFillColor
+            strokeWidth: 0
+            strokeColor: "transparent"
+
+            PathSvg {
+              path: moveGhostWindow.ghostPath
+            }
+          }
+
+          ShapePath {
+            fillColor: "transparent"
+            strokeColor: moveGhostWindow.ghostStrokeColor
+            strokeWidth: Math.max(1, Style.space(2))
+            joinStyle: ShapePath.RoundJoin
+
+            PathSvg {
+              path: moveGhostWindow.ghostStrokePath
+            }
+          }
         }
+      }
+    }
+
+    // Compact live position & snap readout beside the dragged pill.
+    Rectangle {
+      id: moveBadge
+      visible: moveGhostWindow.hasGhost
+      readonly property string edgeLabel: moveGhostWindow.hasGhost
+        ? strings.t("offset." + moveGhostWindow.pl.position)
+        : ""
+      readonly property real crossPct: !moveGhostWindow.hasGhost ? 0
+        : (moveGhostWindow.pl.position === "top" ? moveGhostWindow.pl.offsetTopPercent
+          : (moveGhostWindow.pl.position === "bottom" ? moveGhostWindow.pl.offsetBottomPercent
+            : (moveGhostWindow.pl.position === "left" ? moveGhostWindow.pl.offsetLeftPercent
+              : moveGhostWindow.pl.offsetRightPercent)))
+      readonly property string alignText: {
+        if (!moveGhostWindow.hasGhost) return ""
+        var p = moveGhostWindow.pl
+        if (p.barAlignment === "center") return strings.t("barAlignment.center")
+        if (!p.vertical) {
+          return p.barAlignment === "start"
+            ? strings.t("barAlignment.left") + " " + Commons.I18n.formatNumber(p.offsetLeftPercent, 1) + "%"
+            : strings.t("barAlignment.right") + " " + Commons.I18n.formatNumber(p.offsetRightPercent, 1) + "%"
+        }
+        return p.barAlignment === "start"
+          ? strings.t("barAlignment.top") + " " + Commons.I18n.formatNumber(p.offsetTopPercent, 1) + "%"
+          : strings.t("barAlignment.bottom") + " " + Commons.I18n.formatNumber(p.offsetBottomPercent, 1) + "%"
+      }
+      readonly property string readout: moveGhostWindow.hasGhost
+        ? edgeLabel + " " + Commons.I18n.formatNumber(crossPct, 1) + "% · " + alignText
+        : ""
+
+      width: badgeText.implicitWidth + Style.space(18)
+      height: badgeText.implicitHeight + Style.space(10)
+      radius: Math.round(height / 2)
+      color: Util.alpha(Commons.Color.popups.background, 0.92)
+      border.width: 1
+      border.color: moveGhostWindow.snappedAny
+        ? Commons.Color.accent
+        : Util.alpha(Commons.Color.popups.border, 0.8)
+
+      readonly property real gap: Style.space(10)
+      x: {
+        if (!moveGhostWindow.hasGhost) return 0
+        var p = moveGhostWindow.pl
+        if (!p.vertical) {
+          return Util.clamp(Math.round(p.x + (p.width - width) / 2), Style.space(8), Math.max(Style.space(8), parent.width - width - Style.space(8)))
+        }
+        var rightX = p.x + p.width + gap
+        var leftX = p.x - width - gap
+        return rightX + width <= parent.width - Style.space(8) ? rightX : Math.max(Style.space(8), leftX)
+      }
+      y: {
+        if (!moveGhostWindow.hasGhost) return 0
+        var p = moveGhostWindow.pl
+        if (p.vertical) {
+          return Util.clamp(Math.round(p.y + (p.height - height) / 2), Style.space(8), Math.max(Style.space(8), parent.height - height - Style.space(8)))
+        }
+        var belowY = p.y + p.height + gap
+        var aboveY = p.y - height - gap
+        return belowY + height <= parent.height - Style.space(8) ? belowY : Math.max(Style.space(8), aboveY)
+      }
+
+      Text {
+        id: badgeText
+        anchors.centerIn: parent
+        textFormat: Text.PlainText
+        text: moveBadge.readout
+        color: Commons.Color.popups.text
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
       }
     }
   }
@@ -3653,7 +4157,7 @@ Item {
     property bool suppressClick: false
     property real pressedX: 0
     property real pressedY: 0
-    readonly property real dragThreshold: Style.space(4)
+    readonly property real dragThreshold: Style.space(6)
 
     acceptedButtons: Qt.LeftButton | Qt.RightButton
     cursorShape: dragging ? Qt.ClosedHandCursor : Qt.ArrowCursor
@@ -3662,7 +4166,10 @@ Item {
     function startDrag(x, y) {
       if (dragging) return
       dragging = true
-      root.beginBarMove(root.targetWindow(gestureArea))
+      var win = root.targetWindow(gestureArea)
+      var pressScene = gestureArea.mapToItem(null, pressedX, pressedY)
+      var pressScreen = root.windowScreenPoint(pressScene, win)
+      root.beginBarMove(win, pressScreen)
       var scenePoint = gestureArea.mapToItem(null, x, y)
       root.updateBarMove(root.windowScreenPoint(scenePoint, root.barMoveWindow))
     }
@@ -3931,11 +4438,15 @@ Item {
     onWidgetWidthChanged: root.noteWidgetsMoved()
     onWidgetHeightChanged: root.noteWidgetsMoved()
 
+    readonly property bool isTrayWidget: !!activeItem && "sectionHost" in activeItem && "allItems" in activeItem
+    property var syncedTrayItems: []
+
     Component.onCompleted: {
       if (pool) pool.addHost(host)
       root.registerWidgetHost(host)
     }
     Component.onDestruction: {
+      syncedTrayItems = []
       if (pool) pool.removeHost(host)
       root.unregisterWidgetHost(host)
     }
@@ -4008,15 +4519,68 @@ Item {
       }
     }
 
-    onActiveItemChanged: Qt.callLater(injectProps)
+    onActiveItemChanged: {
+      syncedTrayItems = []
+      Qt.callLater(injectProps)
+    }
     onModuleSettingsChanged: injectProps()
     onFixedEdgeChanged: injectProps()
     onInTraySectionChanged: injectProps()
     onUnderFullscreenChanged: injectProps()
 
+    // Omarchy's Tray.qml hardcodes TrayItem's cross-axis to Style.bar.iconSlot
+    // (27px) instead of barSize, which is invisible on the stock 26-28px bar
+    // but leaves tray icons centered with inset top/bottom margins on a taller
+    // custom bar. Binding each TrayItem's cross-axis to root.barSize matches
+    // BarIconButton so tooltips and unmodified PopupCard menus align naturally.
+    Connections {
+      target: host.isTrayWidget ? host.activeItem : null
+      function onAllItemsChanged() { Qt.callLater(host.syncTrayItemCrossAxis) }
+      function onDrawerItemsChanged() { Qt.callLater(host.syncTrayItemCrossAxis) }
+      function onPinnedItemsChanged() { Qt.callLater(host.syncTrayItemCrossAxis) }
+    }
+
+    function bindTrayItemCrossAxis(item) {
+      if (!item || syncedTrayItems.indexOf(item) !== -1) return
+      syncedTrayItems.push(item)
+      item.width = Qt.binding(function() {
+        if (!item.visible) return 0
+        return root.vertical ? root.barSize : item.implicitWidth
+      })
+      item.height = Qt.binding(function() {
+        if (!item.visible) return 0
+        return root.vertical ? item.implicitHeight : root.barSize
+      })
+      if (item.parent && typeof item.parent.forceLayout === "function") item.parent.forceLayout()
+    }
+
+    function syncTrayItemCrossAxis() {
+      if (typeof root === "undefined" || !root || !host.isTrayWidget || !activeItem) return
+      var alive = []
+      for (var k = 0; k < syncedTrayItems.length; k++) {
+        if (syncedTrayItems[k]) alive.push(syncedTrayItems[k])
+      }
+      syncedTrayItems = alive
+      var trayRoot = activeItem
+      var skipHost = trayRoot.sectionHost || null
+      var stack = [trayRoot]
+      while (stack.length > 0) {
+        var node = stack.pop()
+        if (!node || node === skipHost) continue
+        if (node !== trayRoot && typeof node.displayMenu === "function" && "tooltipHovered" in node) {
+          bindTrayItemCrossAxis(node)
+          continue
+        }
+        var kids = node.children
+        if (kids && kids.length > 0) {
+          for (var i = 0; i < kids.length; i++) stack.push(kids[i])
+        }
+      }
+    }
+
     function injectProps() {
       var target = activeItem
-      if (!target) return
+      if (!target || typeof root === "undefined" || !root) return
       // Ahead of bar: a widget can start laying itself out the moment it has
       // a bar, as the indicators do by reporting which are already active.
       if ("fixedEdge" in target) target.fixedEdge = fixedEdge
@@ -4028,6 +4592,10 @@ Item {
       if ("settings" in target) target.settings = moduleSettings
       if ("underFullscreen" in target && ((registered && firstParty) || target.acceptsUnderFullscreen === true))
         target.underFullscreen = underFullscreen
+      if (host.isTrayWidget) {
+        syncTrayItemCrossAxis()
+        Qt.callLater(syncTrayItemCrossAxis)
+      }
     }
 
     Component {
@@ -4159,12 +4727,68 @@ Item {
     Component.onDestruction: {
       // Later, since a slot goes while its section's model is being changed,
       // which the drag's room feeds.
+      slot.trayHoverHold = false
       if (root.barDragSource === slot) Qt.callLater(root.clearBarDrag)
       if (pool) pool.release(slot)
       root.unregisterModuleSlot(slot)
     }
 
-    HoverHandler { id: moduleHover }
+    // Per-monitor tray hover latch: once the user opens the tray drawer (e.g.
+    // hovers the chevron), keep it reliably open while the pointer traverses
+    // anywhere inside the full pre-reserved tray slot (multiple app icons or
+    // tray-section widgets, even faster than the reveal animation), releasing
+    // cleanly after a brief grace period once the pointer leaves the slot.
+    property bool trayHoverHold: false
+    readonly property bool trayDrawerOpenNow: hostsTraySection && !!activeItem
+      && (activeItem.drawerOpen === true || activeItem.expanded === true || Number(activeItem.revealProgress || 0) > 0.01)
+
+    Timer {
+      id: trayHoverReleaseTimer
+      interval: 140
+      repeat: false
+      onTriggered: {
+        if (!moduleHover.hovered) {
+          slot.trayHoverHold = false
+          if (slot.hostsTraySection && slot.activeItem && "expanded" in slot.activeItem && slot.activeItem.expanded === true) {
+            slot.activeItem.expanded = false
+          }
+        }
+      }
+    }
+
+    function syncTrayHoverHold() {
+      if (!slot.hostsTraySection || slot.dragSource || slot.removalPending) {
+        trayHoverReleaseTimer.stop()
+        slot.trayHoverHold = false
+        return
+      }
+      if (moduleHover.hovered) {
+        trayHoverReleaseTimer.stop()
+        if (slot.trayDrawerOpenNow) slot.trayHoverHold = true
+      } else if (slot.trayHoverHold) {
+        trayHoverReleaseTimer.restart()
+      }
+    }
+
+    onTrayDrawerOpenNowChanged: syncTrayHoverHold()
+    onHostsTraySectionChanged: syncTrayHoverHold()
+    onDragSourceChanged: syncTrayHoverHold()
+
+    Connections {
+      target: slot.hostsTraySection ? slot.activeItem : null
+      function onExpandedChanged() {
+        if (slot.activeItem && slot.activeItem.expanded === false && slot.trayHoverHold && moduleHover.hovered) {
+          slot.activeItem.expanded = true
+          return
+        }
+        slot.syncTrayHoverHold()
+      }
+    }
+
+    HoverHandler {
+      id: moduleHover
+      onHoveredChanged: slot.syncTrayHoverHold()
+    }
 
     // The widget at its own size. Lifted out by a drag, it folds away with
     // its room.

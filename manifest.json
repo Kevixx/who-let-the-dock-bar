@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "id": "io.github.kevixx.who-let-the-dock-bar",
-  "name": "Custom Nav Bar",
+  "name": "My Nav Bar",
   "version": "1.0.0",
   "author": "kevixx",
-  "description": "Floating pill status bar with a built-in merged app dock, smooth show/hide slide animations, live visual customization, and shortcut setup",
+  "description": "Customizable floating status bar with percentage geometry, custom icon and background colors or images, 5 border styles, optional merged app dock, directional slide animations, and shortcut setup",
   "kinds": [
     "bar",
     "panel",
@@ -16,8 +16,8 @@
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {
-    "displayName": "Custom Nav Bar",
-    "description": "Opens live customization settings for Custom Nav Bar",
+    "displayName": "My Nav Bar",
+    "description": "Opens the live visual customization panel for My Nav Bar",
     "category": "Tools",
     "allowMultiple": false,
     "defaultSection": "right"

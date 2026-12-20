@@ -1,5 +1,5 @@
-# Customize Nav Bar
-A floating pill status bar for **Omarchy 4.5 / 4.6+** with a merged app dock, smooth slide up/down show & hide animations, live visual customization, and built-in toggle shortcut setup — all running natively inside `omarchy-shell` (no second Quickshell process).
+# My Nav Bar
+A deeply customizable floating status bar for **Omarchy 4.5 / 4.6+** with resolution-relative percentage geometry (`0.00` precision), custom icon/text & background colors, local background images with image-only opacity, 5 border styles, directional show & hide slide animations, an optional merged app dock, and built-in toggle shortcut setup — all running natively inside `omarchy-shell` (no second Quickshell process).
 
 - **Plugin ID:** `io.github.kevixx.who-let-the-dock-bar`
 - **Repository:** <https://github.com/kevixx/who-let-the-dock-bar>
@@ -7,19 +7,22 @@ A floating pill status bar for **Omarchy 4.5 / 4.6+** with a merged app dock, sm
 ## Features
 
 - **Merged Bar + App Dock (all in one plugin):** Pinned and running apps plus Omarchy's Apps grid button are built directly into the bar (no separate dock plugin needed), synced with Omarchy's native `dock.pinned` list (`omarchy dock pin` / `unpin`) and right-click app menus (New Window, Keep/Remove from Dock, Reorder, Quit). Toggling **Merge App Dock into Bar** in the Settings panel automatically hides Omarchy's standalone floating dock when merged and restores it when unmerged.
-- **Floating Pill Styling:** Centered floating bar that adapts smoothly to your active Omarchy theme and bar background (`none` transparent, `glassy`, or `opaque`).
-- **Live Visual Customization Panel:** Adjust settings with immediate live preview (no restart needed):
-  - **Height** (`24–56 px`)
-  - **Length Mode** (`Auto Fit` or `Custom %` up to `100%` full width) and **Bar Alignment** (`Left`, `Center`, or `Right` horizontally; `Top`, `Center`, or `Bottom` vertically)
-  - **Edge Offset** (independent `0–48 px` **Top**, **Bottom**, **Left**, and **Right** margins)
-  - **Corner Radius** (`0–28 px`, default `28 px` full pill) with independent **Top Left**, **Top Right**, **Bottom Left**, and **Bottom Right** toggles
-  - **Background Opacity** (`Auto` following your Omarchy Clear/Glassy/Opaque style, or custom `0–100%` without dimming bar icons/text)
-  - **Section Gap & End Padding**
+- **Floating Pill Styling, Colors, Images & Borders:** Adapt smoothly to your active Omarchy theme (`none` transparent, `glassy`, or `opaque`), or customize icon/text colors, bar background colors, clipped local background images (with independent image-only opacity), and `Solid`, `Dashed`, `Dotted`, `Double`, or `Glow` borders across any combination of the 4 corners.
+- **Live Visual Customization Panel:** Adjust settings with immediate live preview (no restart needed) — every numeric control supports two-decimal (`0.00`) precision, and clicking any value badge lets you type an exact value directly:
+  - **Height** (`1.50–15.00%` slider, `0.00–40.00%` typed, scaling proportionally to each monitor's size)
+  - **Length Mode** (`Auto Fit` or `Custom %` from `0.00–100.00%`) and **Bar Alignment** (`Left`, `Center`, or `Right` horizontally; `Top`, `Center`, or `Bottom` vertically)
+  - **Edge Offset** (independent **Top**, **Bottom**, **Left**, and **Right** screen-percentage margins from `0.00–100.00%`)
+  - **Corner Radius** (master `0.00–100.00%` slider plus independent per-corner `0.00–100.00%` sliders and 3-state toggles for **Top Left**, **Top Right**, **Bottom Left**, and **Bottom Right** — mix `In` inner radius, `Out` concave outer flare, and `Straight` 90° corners at any angle/curve size across background color, image, and all 5 border styles)
+  - **Section Gap & End Padding** (relative `%` of bar thickness: `0.00–500.00%` gap, `0.00–400.00%` end padding)
+  - **Icon & Text Color** (theme default, active accent, vibrant presets, `#RRGGBB` input, or live 2D HSV picker to recolor bar icons, workspaces, clock, and widgets to any color)
+  - **Background Color & Opacity** (theme default, accent & preset swatches, `#RRGGBB` input, live 2D HSV picker, and `Auto` or custom `0.00–100.00%` opacity with automatic foreground contrast fallback)
+  - **Background Image & Image-Only Opacity** (pick a local PNG/JPG/WebP/SVG via the desktop file chooser or enter a local path, clipped to the pill's 4-corner radii, with a dedicated `0.00–100.00%` opacity slider that dims only the background image without affecting bar icons or text)
+  - **Bar Border** (**Style**: `None`, `Solid`, `Dashed`, `Dotted`, `Double`, or `Glow`; **Border Color** with swatches, `#RRGGBB`, and 2D HSV picker; **Border Width** as `0.00–100.00%` of bar thickness; and isolated **Border Opacity** `0.00–100.00%` honoring all 4 independent corners)
   - **Overlay vs. Exclusive Zone** (let windows extend behind the pill or reserve bar space)
-  - **Dock Placement** (`Left`, `Center L`, `Center R`, or `Right`), icon scale, running apps toggle, and Apps button toggle
+  - **Dock Placement** (`Left`, `Center L`, `Center R`, or `Right`), **App Icon Size** (`0.00–100.00%` of bar thickness), **App Icon Gap** (`0.00–200.00%` of icon size), running apps toggle, and Apps button toggle
 - **Three Show / Hide Modes + Slide Animation:**
   - **Shortcut Toggle:** Manually show/hide with your keyboard shortcut.
-  - **Hover + Timer:** Keep the bar hidden until your pointer touches the screen edge, then auto-hide after a configurable delay (`0.5–15s`) once the pointer leaves.
+  - **Hover + Timer:** Keep the bar hidden until your pointer touches the screen edge, then auto-hide after a configurable delay (`0.00–300.00 s`) once the pointer leaves.
   - **Shortcut + Timer (No Hover):** Summon the bar only with your shortcut (never reveals on hover); stays visible while you hover or interact with it, then auto-hides cleanly once the pointer leaves and the timer ends.
   - Smoothly slides the bar in your chosen direction (**Auto**, **Up**, **Down**, **Left**, or **Right**) with optional opacity fade, respecting `omarchy toggle animations`.
 - **Show / Hide Shortcut Setup:** Detects your current `omarchy toggle bar` shortcut in `~/.config/hypr/bindings.lua` and lets you pick a preset, click **Record**, or type a custom combo and apply it live.
@@ -66,7 +69,7 @@ Open the live Settings panel in any of three ways:
 
 ### Bar Gestures & Layout
 
-- **Drag empty bar space** to move the bar between top, bottom, left, and right edges.
+- **Drag empty bar space** to freely reposition the bar anywhere on screen — live magnetic guides snap cleanly to screen edges and centers, pulling close to the perpendicular screen edges flips between horizontal and vertical orientation, and dropping writes the exact `barAlignment` and percentage edge offsets directly into your settings.
 - **Double-click empty bar space** to cycle background style (`none` → `glassy` → `opaque`).
 - **Left-click an app icon** to launch or focus/cycle its windows (restores minimized windows automatically).
 - **Drag an app icon along the dock** to reorder pinned apps (dragging an unpinned running app pins it in place).
@@ -92,26 +95,37 @@ All customization options are stored in `~/.config/omarchy/who-let-the-dock-bar.
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "visibilityMode": "manual",
   "autoHideDelay": 2.0,
-  "height": 34,
+  "heightPercent": 3.2,
   "lengthMode": "auto",
   "lengthPercent": 85,
   "barAlignment": "center",
-  "offset": 4,
-  "offsetTop": 4,
-  "offsetRight": 4,
-  "offsetBottom": 4,
-  "offsetLeft": 4,
-  "cornerRadius": 28,
-  "cornerTopLeft": true,
-  "cornerTopRight": true,
-  "cornerBottomLeft": true,
-  "cornerBottomRight": true,
+  "offsetTopPercent": 0.4,
+  "offsetRightPercent": 0.2,
+  "offsetBottomPercent": 0.4,
+  "offsetLeftPercent": 0.2,
+  "cornerRadiusPercent": 100,
+  "cornerTopLeft": "in",
+  "cornerTopRight": "in",
+  "cornerBottomLeft": "in",
+  "cornerBottomRight": "in",
+  "cornerTopLeftRadiusPercent": 100,
+  "cornerTopRightRadiusPercent": 100,
+  "cornerBottomLeftRadiusPercent": 100,
+  "cornerBottomRightRadiusPercent": 100,
+  "backgroundColor": "",
   "backgroundOpacity": -1,
-  "sectionGap": 10,
-  "endPadding": 8,
+  "iconColor": "",
+  "backgroundImage": "",
+  "backgroundImageOpacity": 100,
+  "borderStyle": "none",
+  "borderColor": "",
+  "borderOpacity": 100,
+  "borderWidthPercent": 5.0,
+  "sectionGapPercent": 30,
+  "endPaddingPercent": 24,
   "reserveSpace": false,
   "slideAnimation": true,
   "slideDirection": "auto",
@@ -120,6 +134,7 @@ All customization options are stored in `~/.config/omarchy/who-let-the-dock-bar.
   "dockEnabled": false,
   "dockSection": "left",
   "dockIconScale": 0.62,
+  "dockIconGapPercent": 35,
   "dockShowRunning": true,
   "dockShowAppsButton": true,
   "standaloneDockVisibility": "first-app"
@@ -130,7 +145,7 @@ All customization options are stored in `~/.config/omarchy/who-let-the-dock-bar.
 
 ```text
 ├── Bar.qml, SettingsPanel.qml, BarWidget.qml   # Omarchy plugin entry points
-├── components/                                  # Reusable QML UI (DockStrip, BarAppGrid)
+├── components/                                  # Reusable QML UI (DockStrip, BarAppGrid, ColorPickerField, BarBorderOverlay)
 ├── lib/                                         # Pure JS logic (ConfigStore, BarModel, DockLogic, AppSearch, ShortcutHelper)
 ├── i18n/                                        # Translation catalogs
 ├── tests/                                       # Unit, offscreen Qt 6 QML & Omarchy compatibility tests

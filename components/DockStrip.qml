@@ -6,6 +6,7 @@ import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "../lib/ConfigStore.js" as ConfigStore
 import "../lib/DockLogic.js" as DockLogic
 
 // Embedded app dock strip rendered inside Nav Bar.
@@ -19,6 +20,7 @@ Item {
   property bool vertical: false
   property int barSize: 34
   property real iconScale: 0.62
+  property real iconGapPercent: 35
   property bool showRunning: true
   property bool showAppsButton: true
   property bool dockEnabled: false
@@ -29,13 +31,13 @@ Item {
   readonly property string userIconsPath: (Quickshell.env("XDG_DATA_HOME") || home + "/.local/share") + "/icons/"
   readonly property color barForeground: root.bar ? root.bar.barForeground : Commons.Color.bar.text
 
-  readonly property int rawIconSize: Math.max(14, Math.round(root.barSize * Math.max(0.48, Math.min(0.84, root.iconScale))))
-  readonly property int iconSize: root.vertical
-    ? Math.max(14, Math.min(rawIconSize, root.barSize - Style.space(16)))
-    : rawIconSize
-  readonly property int slotAlong: root.vertical
-    ? Math.max(root.iconSize + Style.space(6), Math.round(root.barSize * 0.82))
-    : Math.max(root.iconSize + Style.space(8), Math.round(root.barSize * 0.94))
+  readonly property var iconMetrics: ConfigStore.resolveDockIconMetrics(
+    { dockIconScale: root.iconScale, dockIconGapPercent: root.iconGapPercent },
+    root.barSize
+  )
+  readonly property int iconSize: iconMetrics.iconSize
+  readonly property int iconGap: iconMetrics.iconGap
+  readonly property int slotAlong: Math.max(Style.space(12), iconMetrics.slotAlong)
   readonly property real appsButtonExtent: root.showAppsButton ? root.slotAlong : 0
   readonly property real minVisibleExtent: root.appsButtonExtent + root.slotAlong
 
@@ -919,8 +921,8 @@ Item {
 
       Rectangle {
         id: appsHoverBackdrop
-        width: root.iconSize + Style.space(6)
-        height: root.iconSize + Style.space(6)
+        width: Math.min(root.barSize, root.iconSize + Style.space(6))
+        height: Math.min(root.barSize, root.iconSize + Style.space(6))
         anchors.centerIn: appsIconContainer
         radius: Math.round(width * 0.28)
         color: appsSlot.hovered
@@ -939,7 +941,7 @@ Item {
         x: Math.round((parent.width - width) / 2)
         y: root.vertical
           ? Math.round((parent.height - height) / 2)
-          : Math.round((parent.height - height) / 2) - Style.space(1)
+          : Math.max(0, Math.round((parent.height - height) / 2) - (root.barSize - root.iconSize >= Style.space(6) ? Style.space(1) : 0))
 
         scale: appsSlot.pressed ? 0.88 : (appsSlot.hovered ? 1.1 : 1)
 
@@ -1109,7 +1111,7 @@ Item {
         Rectangle {
           id: dropIndicator
         readonly property real slotPos: Math.max(0, root.insertIndex) * root.slotAlong - root.scrollOffset
-        readonly property real boxSize: root.iconSize + Style.space(6)
+        readonly property real boxSize: Math.min(root.barSize, root.iconSize + Style.space(6))
 
         visible: opacity > 0.01
         opacity: root.insertIndex >= 0 ? 1 : 0
@@ -1263,8 +1265,8 @@ Item {
 
               Rectangle {
                 id: hoverBackdrop
-                width: root.iconSize + Style.space(6)
-                height: root.iconSize + Style.space(6)
+                width: Math.min(root.barSize, root.iconSize + Style.space(6))
+                height: Math.min(root.barSize, root.iconSize + Style.space(6))
                 anchors.centerIn: iconContainer
                 radius: Math.round(width * 0.28)
                 color: appSlot.lifted || appSlot.hovered || (root.menuOpen && root.menuKey === appSlot.key)
@@ -1286,7 +1288,7 @@ Item {
                 x: Math.round((parent.width - width) / 2)
                 y: root.vertical
                   ? Math.round((parent.height - height) / 2)
-                  : Math.round((parent.height - height) / 2) - Style.space(1)
+                  : Math.max(0, Math.round((parent.height - height) / 2) - (root.barSize - root.iconSize >= Style.space(6) ? Style.space(1) : 0))
 
                 opacity: appSlot.launching ? pulse : (appSlot.allMinimized ? 0.65 : 1)
                 scale: appSlot.lifted ? 1.15 : (appSlot.pressed ? 0.88 : (appSlot.hovered ? 1.1 : 1))

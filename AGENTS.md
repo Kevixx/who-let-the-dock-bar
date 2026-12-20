@@ -28,6 +28,8 @@ io.github.kevixx.who-let-the-dock-bar/
 ├── BarWidget.qml              # Entry point (bar-widget): draggable settings trigger icon
 ├── components/                # Focused, reusable QML UI sub-components
 │   ├── BarAppGrid.qml         # Searchable Apps grid overlay with drag-into-bar pinning
+│   ├── BarBorderOverlay.qml   # Solid, dashed, dotted, double & glow 4-corner pill borders
+│   ├── ColorPickerField.qml   # Swatches, #RRGGBB input & 2D HSV color picker
 │   └── DockStrip.qml          # Scrollable embedded app dock, edge-fade mask & context menu
 ├── lib/                       # Pure JS domain modules (no Qt/QML dependencies; unit-testable)
 │   ├── AppSearch.js           # Desktop entry matching & relevance ranking

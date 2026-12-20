@@ -4,85 +4,121 @@ import { loadLib } from "./load-lib.mjs";
 
 const ConfigStore = loadLib("ConfigStore.js");
 
-test("defaults return valid schema v1 configuration", () => {
+test("defaults return valid schema v2 percentage-based configuration", () => {
   const cfg = ConfigStore.defaults();
-  assert.equal(cfg.version, 1);
+  assert.equal(cfg.version, 2);
   assert.equal(cfg.visibilityMode, "manual");
+  assert.equal(cfg.heightPercent, 3.2);
   assert.equal(cfg.lengthMode, "auto");
   assert.equal(cfg.barAlignment, "center");
+  assert.equal(cfg.backgroundColor, "");
   assert.equal(cfg.backgroundOpacity, -1);
-  assert.equal(cfg.cornerRadius, 28);
+  assert.equal(cfg.iconColor, "");
+  assert.equal(cfg.backgroundImage, "");
+  assert.equal(cfg.backgroundImageOpacity, 100);
+  assert.equal(cfg.borderStyle, "none");
+  assert.equal(cfg.borderColor, "");
+  assert.equal(cfg.borderOpacity, 100);
+  assert.equal(cfg.borderWidthPercent, 5.0);
+  assert.equal(cfg.cornerRadiusPercent, 100);
   assert.equal("cornerMode" in cfg, false);
-  assert.equal(cfg.cornerTopLeft, true);
-  assert.equal(cfg.cornerTopRight, true);
-  assert.equal(cfg.cornerBottomLeft, true);
-  assert.equal(cfg.cornerBottomRight, true);
-  assert.equal(cfg.offset, 4);
-  assert.equal(cfg.offsetTop, 4);
-  assert.equal(cfg.offsetRight, 4);
-  assert.equal(cfg.offsetBottom, 4);
-  assert.equal(cfg.offsetLeft, 4);
+  assert.equal("unroundedCornerStyle" in cfg, false);
+  assert.equal(cfg.cornerTopLeft, "in");
+  assert.equal(cfg.cornerTopRight, "in");
+  assert.equal(cfg.cornerBottomLeft, "in");
+  assert.equal(cfg.cornerBottomRight, "in");
+  assert.equal(cfg.offsetTopPercent, 0.4);
+  assert.equal(cfg.offsetRightPercent, 0.2);
+  assert.equal(cfg.offsetBottomPercent, 0.4);
+  assert.equal(cfg.offsetLeftPercent, 0.2);
+  assert.equal(cfg.sectionGapPercent, 30);
+  assert.equal(cfg.endPaddingPercent, 24);
+  assert.equal(cfg.dockIconScale, 0.62);
+  assert.equal(cfg.dockIconGapPercent, 35);
   assert.equal(cfg.dockEnabled, false);
   assert.equal(cfg.slideDirection, "auto");
   assert.equal(ConfigStore.normalize({}).dockEnabled, false);
 });
 
-test("normalize clamps out-of-range numeric fields and invalid enums", () => {
+test("normalize clamps out-of-range percentage fields and preserves 2-decimal precision", () => {
   const cfg = ConfigStore.normalize({
     visibilityMode: "invalid",
-    autoHideDelay: 99,
-    height: 2,
+    autoHideDelay: 999,
+    heightPercent: -5,
     lengthMode: "giant",
-    lengthPercent: 10,
+    lengthPercent: 1.25,
     barAlignment: "diagonal",
-    offset: -5,
-    offsetTop: 100,
-    offsetBottom: 0,
-    offsetLeft: 16,
-    offsetRight: -2,
-    cornerRadius: 99,
-    cornerTopLeft: false,
-    cornerBottomRight: false,
+    offsetTopPercent: 120,
+    offsetBottomPercent: 0,
+    offsetLeftPercent: 16.246,
+    offsetRightPercent: -2,
+    cornerRadiusPercent: 150,
+    cornerTopLeft: "out",
+    cornerBottomRight: "straight",
     backgroundOpacity: 150,
-    sectionGap: -10,
-    endPadding: 99,
+    sectionGapPercent: -10,
+    endPaddingPercent: 999,
     slideDirection: "diagonal",
-    dockIconScale: 5.0
+    slideDuration: 5000,
+    dockIconScale: 5.0,
+    dockIconGapPercent: 500
   });
 
   assert.equal(cfg.visibilityMode, "manual");
-  assert.equal(cfg.autoHideDelay, 15.0);
-  assert.equal(cfg.height, 24);
+  assert.equal(cfg.autoHideDelay, 300.0);
+  assert.equal(cfg.heightPercent, 0.0);
   assert.equal(cfg.lengthMode, "auto");
-  assert.equal(cfg.lengthPercent, 35);
+  assert.equal(cfg.lengthPercent, 1.25);
   assert.equal(cfg.barAlignment, "center");
-  assert.equal(cfg.offset, 0);
-  assert.equal(cfg.offsetTop, 48);
-  assert.equal(cfg.offsetBottom, 0);
-  assert.equal(cfg.offsetLeft, 16);
-  assert.equal(cfg.offsetRight, 0);
-  assert.equal(cfg.cornerRadius, 28);
-  assert.equal(cfg.cornerTopLeft, false);
-  assert.equal(cfg.cornerTopRight, true);
-  assert.equal(cfg.cornerBottomLeft, true);
-  assert.equal(cfg.cornerBottomRight, false);
+  assert.equal(cfg.offsetTopPercent, 100.0);
+  assert.equal(cfg.offsetBottomPercent, 0.0);
+  assert.equal(cfg.offsetLeftPercent, 16.25);
+  assert.equal(cfg.offsetRightPercent, 0.0);
+  assert.equal(cfg.cornerRadiusPercent, 100);
+  assert.equal(cfg.cornerTopLeft, "out");
+  assert.equal(cfg.cornerTopRight, "in");
+  assert.equal(cfg.cornerBottomLeft, "in");
+  assert.equal(cfg.cornerBottomRight, "straight");
   assert.equal(cfg.backgroundOpacity, 100);
-  assert.equal(cfg.sectionGap, 0);
-  assert.equal(cfg.endPadding, 24);
+  assert.equal(cfg.sectionGapPercent, 0);
+  assert.equal(cfg.endPaddingPercent, 400);
   assert.equal(cfg.slideDirection, "auto");
-  assert.equal(cfg.dockIconScale, 0.82);
+  assert.equal(cfg.slideDuration, 2000);
+  assert.equal(cfg.dockIconScale, 1.0);
+  assert.equal(cfg.dockIconGapPercent, 200);
 });
 
-test("normalize migrates legacy single offset, cornerMode, and full lengthMode", () => {
-  const cfg = ConfigStore.normalize({ offset: 12 });
-  assert.equal(cfg.offsetTop, 12);
-  assert.equal(cfg.offsetRight, 12);
-  assert.equal(cfg.offsetBottom, 12);
-  assert.equal(cfg.offsetLeft, 12);
+test("normalize migrates legacy v1 pixel fields, cornerMode, and full lengthMode into percentages", () => {
+  const legacyV1 = ConfigStore.normalize({
+    version: 1,
+    height: 34,
+    offsetTop: 12,
+    offsetBottom: 0,
+    offsetLeft: 24,
+    offsetRight: 4,
+    cornerRadius: 28,
+    sectionGap: 10,
+    endPadding: 8
+  });
+  assert.equal(legacyV1.version, 2);
+  assert.equal(legacyV1.heightPercent, 3.15);
+  assert.equal(legacyV1.offsetTopPercent, 1.11);
+  assert.equal(legacyV1.offsetBottomPercent, 0.0);
+  assert.equal(legacyV1.offsetLeftPercent, 1.25);
+  assert.equal(legacyV1.offsetRightPercent, 0.21);
+  assert.equal(legacyV1.cornerRadiusPercent, 100);
+  assert.equal(legacyV1.sectionGapPercent, 29.41);
+  assert.equal(legacyV1.endPaddingPercent, 23.53);
 
-  assert.equal(ConfigStore.normalize({ cornerMode: "sharp", cornerRadius: 12 }).cornerRadius, 0);
-  assert.equal(ConfigStore.normalize({ cornerMode: "pill", cornerRadius: 12 }).cornerRadius, 28);
-  assert.equal(ConfigStore.normalize({ cornerMode: "custom", cornerRadius: 10 }).cornerRadius, 10);
+  const singleOffset = ConfigStore.normalize({ offset: 12 });
+  assert.equal(singleOffset.offsetTopPercent, 1.11);
+  assert.equal(singleOffset.offsetBottomPercent, 1.11);
+  assert.equal(singleOffset.offsetLeftPercent, 0.63);
+  assert.equal(singleOffset.offsetRightPercent, 0.63);
+
+  assert.equal(ConfigStore.normalize({ cornerMode: "sharp", cornerRadius: 12 }).cornerRadiusPercent, 0);
+  assert.equal(ConfigStore.normalize({ cornerMode: "pill", cornerRadius: 12 }).cornerRadiusPercent, 100);
+  assert.equal(ConfigStore.normalize({ height: 40, cornerRadius: 10 }).cornerRadiusPercent, 50);
 
   const migratedFull = ConfigStore.normalize({ lengthMode: "full", lengthPercent: 60 });
   assert.equal(migratedFull.lengthMode, "fixed");
@@ -93,23 +129,90 @@ test("backgroundOpacity preserves 0% transparent and -1 auto", () => {
   assert.equal(ConfigStore.normalize({ backgroundOpacity: 0 }).backgroundOpacity, 0);
   assert.equal(ConfigStore.normalize({ backgroundOpacity: -1 }).backgroundOpacity, -1);
   assert.equal(ConfigStore.normalize({ backgroundOpacity: null }).backgroundOpacity, -1);
-  assert.equal(ConfigStore.normalize({ backgroundOpacity: 35 }).backgroundOpacity, 35);
+  assert.equal(ConfigStore.normalize({ backgroundOpacity: 35.75 }).backgroundOpacity, 35.75);
 });
 
-test("sectionGap accepts 0 through 32", () => {
-  assert.equal(ConfigStore.normalize({ sectionGap: 0 }).sectionGap, 0);
-  assert.equal(ConfigStore.normalize({ sectionGap: 32 }).sectionGap, 32);
-  assert.equal(ConfigStore.normalize({ sectionGap: 60 }).sectionGap, 32);
+test("0.00 precision and 0-100% offsets work across every numeric field", () => {
+  const fine = ConfigStore.normalize({
+    autoHideDelay: 0.05,
+    slideDuration: 125.5,
+    heightPercent: 3.17,
+    offsetTopPercent: 100.0,
+    offsetBottomPercent: 0.05,
+    offsetLeftPercent: 99.95,
+    offsetRightPercent: 0.0,
+    lengthPercent: 0.0,
+    cornerRadiusPercent: 33.33,
+    sectionGapPercent: 12.75,
+    endPaddingPercent: 0.25,
+    backgroundOpacity: 42.65,
+    backgroundImageOpacity: 88.25,
+    borderStyle: "solid",
+    borderOpacity: 66.67,
+    borderWidthPercent: 4.25,
+    dockIconScale: 0.6225,
+    dockIconGapPercent: 15.75
+  });
+  assert.equal(fine.autoHideDelay, 0.05);
+  assert.equal(fine.slideDuration, 125.5);
+  assert.equal(fine.heightPercent, 3.17);
+  assert.equal(fine.offsetTopPercent, 100.0);
+  assert.equal(fine.offsetBottomPercent, 0.05);
+  assert.equal(fine.offsetLeftPercent, 99.95);
+  assert.equal(fine.offsetRightPercent, 0.0);
+  assert.equal(fine.lengthPercent, 0.0);
+  assert.equal(fine.cornerRadiusPercent, 33.33);
+  assert.equal(fine.sectionGapPercent, 12.75);
+  assert.equal(fine.endPaddingPercent, 0.25);
+  assert.equal(fine.backgroundOpacity, 42.65);
+  assert.equal(fine.backgroundImageOpacity, 88.25);
+  assert.equal(fine.borderOpacity, 66.67);
+  assert.equal(fine.borderWidthPercent, 4.25);
+  assert.equal(fine.dockIconScale, 0.6225);
+  assert.equal(fine.dockIconGapPercent, 15.75);
+
+  // 100% cross-axis offset clamps safely to screenCrossAxis - barThickness so the bar stays on screen.
+  assert.equal(ConfigStore.resolveFloatEdgeMarginPx({ offsetTopPercent: 100 }, "top", 1920, 1080, 36), 1044);
+  assert.equal(ConfigStore.resolveFloatEdgeMarginPx({ offsetBottomPercent: 50 }, "bottom", 1920, 1080, 36), 540);
+  assert.equal(ConfigStore.resolveFloatEdgeMarginPx({ offsetLeftPercent: 100 }, "left", 1920, 1080, 36), 1884);
+  assert.equal(ConfigStore.resolveFloatEdgeMarginPx({ offsetRightPercent: 0 }, "right", 1920, 1080, 36), 0);
+
+  // Nearest-edge anchor flips cleanly past midpoint so popups/tooltips always
+  // open into the larger side of the screen while preserving exact pill coords.
+  const bottomNearBottom = ConfigStore.resolveAnchoredEdge({ offsetBottomPercent: 2 }, "bottom", 1920, 1080, 43);
+  assert.deepEqual(bottomNearBottom, { edge: "bottom", margin: 22, flipped: false });
+
+  const bottomNearTop = ConfigStore.resolveAnchoredEdge({ offsetBottomPercent: 95 }, "bottom", 1920, 1080, 43);
+  assert.deepEqual(bottomNearTop, { edge: "top", margin: 11, flipped: true });
+
+  const bottomAtTop = ConfigStore.resolveAnchoredEdge({ offsetBottomPercent: 100 }, "bottom", 1920, 1080, 43);
+  assert.deepEqual(bottomAtTop, { edge: "top", margin: 0, flipped: true });
+
+  const topNearBottom = ConfigStore.resolveAnchoredEdge({ offsetTopPercent: 90 }, "top", 1920, 1080, 40);
+  assert.deepEqual(topNearBottom, { edge: "bottom", margin: 68, flipped: true });
+
+  const leftNearRight = ConfigStore.resolveAnchoredEdge({ offsetLeftPercent: 92 }, "left", 1920, 1080, 40);
+  assert.deepEqual(leftNearRight, { edge: "right", margin: 114, flipped: true });
+
+  const rightNearLeft = ConfigStore.resolveAnchoredEdge({ offsetRightPercent: 85 }, "right", 1920, 1080, 40);
+  assert.deepEqual(rightNearLeft, { edge: "left", margin: 248, flipped: true });
 });
 
 test("parseJson and serialize round-trip safely and reject malformed/oversized JSON", () => {
   const patched = ConfigStore.withPatch(ConfigStore.defaults(), {
     visibilityMode: "timed",
     barAlignment: "start",
-    offsetBottom: 0,
-    offsetLeft: 0,
-    cornerTopRight: true,
-    cornerTopLeft: false,
+    heightPercent: 4.5,
+    offsetBottomPercent: 0,
+    offsetLeftPercent: 2.5,
+    cornerRadiusPercent: 50,
+    cornerTopRight: "in",
+    cornerTopLeft: "out",
+    cornerBottomLeft: "straight",
+    sectionGapPercent: 80,
+    endPaddingPercent: 40,
+    dockIconScale: 0.85,
+    dockIconGapPercent: 15,
     backgroundOpacity: 60
   });
   const roundTripped = ConfigStore.parseJson(ConfigStore.serialize(patched));
@@ -119,13 +222,49 @@ test("parseJson and serialize round-trip safely and reject malformed/oversized J
   assert.deepEqual(ConfigStore.parseJson("x".repeat(70000)), ConfigStore.defaults());
 });
 
-test("resolveRadius and resolvePillLength compute exact bounds", () => {
-  assert.equal(ConfigStore.resolveRadius({ cornerRadius: 0 }, 40, 0), 0);
-  assert.equal(ConfigStore.resolveRadius({ cornerRadius: 12 }, 40, 12), 12);
-  assert.equal(ConfigStore.resolveRadius({ cornerRadius: 28 }, 40, 28), 20);
-  assert.equal(ConfigStore.resolveRadius({ cornerRadius: 28 }, 56, 28), 28);
+test("percentage resolvers compute proportional pixels across screen resolutions and bar thicknesses", () => {
+  const cfg = ConfigStore.withPatch(ConfigStore.defaults(), {
+    heightPercent: 5.0,
+    offsetTopPercent: 2.0,
+    offsetLeftPercent: 5.0,
+    cornerRadiusPercent: 100,
+    sectionGapPercent: 50,
+    endPaddingPercent: 25,
+    dockIconScale: 0.80,
+    dockIconGapPercent: 25
+  });
+
+  // 1080p vs 1440p vs rotated 1080x1920
+  assert.equal(ConfigStore.resolveThicknessPx(cfg, 1920, 1080, 18), 54);
+  assert.equal(ConfigStore.resolveThicknessPx(cfg, 2560, 1440, 18), 72);
+  assert.equal(ConfigStore.resolveThicknessPx(cfg, 1080, 1920, 18), 54);
+  assert.equal(ConfigStore.resolveThicknessPx({ heightPercent: 1.0 }, 1920, 1080, 18), 18);
+
+  const offsets1080 = ConfigStore.resolveOffsetsPx(cfg, 1920, 1080);
+  assert.equal(offsets1080.top, 22);
+  assert.equal(offsets1080.left, 96);
+
+  // Corner radius scales to full pill even on tall bars (80px -> 40px radius).
+  assert.equal(ConfigStore.resolveRadius({ cornerRadiusPercent: 0 }, 80), 0);
+  assert.equal(ConfigStore.resolveRadius({ cornerRadiusPercent: 50 }, 80), 20);
+  assert.equal(ConfigStore.resolveRadius({ cornerRadiusPercent: 100 }, 80), 40);
+
+  // Section gap, end padding, and dock icon metrics scale with bar thickness.
+  assert.equal(ConfigStore.resolveSectionGapPx(cfg, 60), 30);
+  assert.equal(ConfigStore.resolveEndPaddingPx(cfg, 60), 15);
+  assert.deepEqual(ConfigStore.resolveDockIconMetrics(cfg, 50), {
+    iconSize: 40,
+    iconGap: 10,
+    slotAlong: 50
+  });
+  assert.deepEqual(ConfigStore.resolveDockIconMetrics({ dockIconScale: 1.0, dockIconGapPercent: 0 }, 50), {
+    iconSize: 50,
+    iconGap: 0,
+    slotAlong: 50
+  });
 
   assert.equal(ConfigStore.resolvePillLength({ lengthMode: "fixed", lengthPercent: 100 }, 500, 1800, 34), 1800);
+  assert.equal(ConfigStore.resolvePillLength({ lengthMode: "fixed", lengthPercent: 10 }, 120, 1800, 34), 180);
   assert.equal(ConfigStore.resolvePillLength({ lengthMode: "auto" }, 500, 1800, 34), 500);
   assert.equal(ConfigStore.resolvePillLength({ lengthMode: "auto" }, 2400, 1800, 34), 1800);
   assert.equal(ConfigStore.resolvePillLength({ lengthMode: "fixed", lengthPercent: 50 }, 500, 1800, 34), 900);
@@ -215,4 +354,565 @@ test("normalize migrates legacy pre-ownership merged dock configs without losing
   assert.equal(explicitUnmanaged.standaloneDockVisibility, "always");
   assert.equal(explicitUnmanaged.standaloneDockManaged, false);
   assert.equal(ConfigStore.standaloneDockRestoreTarget(explicitUnmanaged), "");
+});
+
+test("backgroundColor hex normalization, HSV conversion, and contrast math", () => {
+  assert.equal(ConfigStore.normalizeHexColor(""), "");
+  assert.equal(ConfigStore.normalizeHexColor(null), "");
+  assert.equal(ConfigStore.normalizeHexColor("  #abc "), "#AABBCC");
+  assert.equal(ConfigStore.normalizeHexColor("1e1e2e"), "#1E1E2E");
+  assert.equal(ConfigStore.normalizeHexColor("#312E81"), "#312E81");
+  assert.equal(ConfigStore.normalizeHexColor("#11223344"), "");
+  assert.equal(ConfigStore.normalizeHexColor("red"), "");
+  assert.equal(ConfigStore.normalizeHexColor("javascript:alert(1)"), "");
+  assert.equal(ConfigStore.normalize({ iconColor: "#89b4fa" }).iconColor, "#89B4FA");
+  assert.equal(ConfigStore.normalize({ iconColor: "bad-color" }).iconColor, "");
+  assert.ok(ConfigStore.ACCENT_COLOR_PRESETS.length >= 9);
+
+  for (const hex of ["#FF0000", "#00FF00", "#0000FF", "#FFFFFF", "#000000", "#1E1E2E", "#F5EFE6", "#312E81"]) {
+    const hsv = ConfigStore.hexToHsv(hex);
+    assert.equal(ConfigStore.hsvToHex(hsv.h, hsv.s, hsv.v), hex);
+  }
+  assert.equal(ConfigStore.hsvToHex(360, 1, 1), "#FF0000");
+  assert.equal(ConfigStore.hsvToHex(-120, 1, 1), "#0000FF");
+
+  assert.equal(ConfigStore.isLightHexColor("#F8FAFC"), true);
+  assert.equal(ConfigStore.isLightHexColor("#F5EFE6"), true);
+  assert.equal(ConfigStore.isLightHexColor("#11111B"), false);
+  assert.equal(ConfigStore.isLightHexColor("#1E1E2E"), false);
+  const bwContrast = ConfigStore.contrastRatio(
+    ConfigStore.hexRelativeLuminance("#FFFFFF"),
+    ConfigStore.hexRelativeLuminance("#000000")
+  );
+  assert.ok(bwContrast > 20.9 && bwContrast < 21.1);
+});
+
+test("backgroundImage path sanitization, home expansion, and file URL encoding", () => {
+  assert.equal(ConfigStore.normalizeImagePath(""), "");
+  assert.equal(ConfigStore.normalizeImagePath("/home/user/Pictures/bar.png"), "/home/user/Pictures/bar.png");
+  assert.equal(ConfigStore.normalizeImagePath("~/Pictures/my bar.webp"), "~/Pictures/my bar.webp");
+  assert.equal(ConfigStore.normalizeImagePath("file:///home/user/my%20wall.png"), "/home/user/my wall.png");
+  assert.equal(ConfigStore.normalizeImagePath("/home/user/100% crisp.png"), "/home/user/100% crisp.png");
+  assert.equal(ConfigStore.normalizeImagePath("/home/user/foo..bar.png"), "/home/user/foo..bar.png");
+
+  // Reject remote URLs, relative paths, traversal, control chars, and oversized paths.
+  assert.equal(ConfigStore.normalizeImagePath("https://example.com/bg.png"), "");
+  assert.equal(ConfigStore.normalizeImagePath("http://example.com/bg.png"), "");
+  assert.equal(ConfigStore.normalizeImagePath("data:image/png;base64,AAA"), "");
+  assert.equal(ConfigStore.normalizeImagePath("relative/path.png"), "");
+  assert.equal(ConfigStore.normalizeImagePath("/home/user/../etc/passwd"), "");
+  assert.equal(ConfigStore.normalizeImagePath("/home/user/bad\npath.png"), "");
+  assert.equal(ConfigStore.normalizeImagePath("/" + "a".repeat(1100) + ".png"), "");
+
+  assert.equal(ConfigStore.resolveImageFilePath("~/Pictures/bg.png", "/home/alice"), "/home/alice/Pictures/bg.png");
+  assert.equal(ConfigStore.resolveImageFilePath("~/Pictures/bg.png", "/home/alice/"), "/home/alice/Pictures/bg.png");
+  assert.equal(ConfigStore.resolveImageFilePath("/opt/bg.png", "/home/alice"), "/opt/bg.png");
+  assert.equal(ConfigStore.resolveImageFilePath("~/Pictures/bg.png", ""), "");
+
+  assert.equal(
+    ConfigStore.toFileUrl("/home/alice/My Pics/nebula #1?.png"),
+    "file:///home/alice/My%20Pics/nebula%20%231%3F.png"
+  );
+  assert.equal(ConfigStore.toFileUrl(""), "");
+  assert.equal(ConfigStore.toFileUrl("relative/img.png"), "");
+});
+
+test("resolvePillBackgroundAlpha and resolvePillImageOpacity keep color and image opacities independent", () => {
+  // Default config follows Omarchy bar style.
+  const base = ConfigStore.defaults();
+  assert.equal(ConfigStore.resolvePillBackgroundAlpha(base, true, false, 1.0), 0);
+  assert.equal(ConfigStore.resolvePillBackgroundAlpha(base, false, true, 1.0), 0.35);
+  assert.equal(ConfigStore.resolvePillBackgroundAlpha(base, false, false, 0.9), 0.9);
+  assert.equal(ConfigStore.resolvePillImageOpacity(base), 0);
+
+  // Custom color defaults to opaque even on a clear bar, while explicit backgroundOpacity overrides it.
+  const colored = ConfigStore.withPatch(base, { backgroundColor: "#312E81" });
+  assert.equal(ConfigStore.resolvePillBackgroundAlpha(colored, true, false, 1.0), 1.0);
+  const coloredTranslucent = ConfigStore.withPatch(colored, { backgroundOpacity: 40 });
+  assert.equal(ConfigStore.resolvePillBackgroundAlpha(coloredTranslucent, true, false, 1.0), 0.4);
+  const coloredZero = ConfigStore.withPatch(colored, { backgroundOpacity: 0 });
+  assert.equal(ConfigStore.resolvePillBackgroundAlpha(coloredZero, false, false, 1.0), 0);
+
+  // Image-only on a clear bar keeps color layer transparent while image opacity runs independently (including 0%).
+  const withImage = ConfigStore.withPatch(base, {
+    backgroundImage: "~/Pictures/bar.png",
+    backgroundImageOpacity: 55
+  });
+  assert.equal(ConfigStore.resolvePillBackgroundAlpha(withImage, true, false, 1.0), 0);
+  assert.equal(ConfigStore.resolvePillImageOpacity(withImage), 0.55);
+
+  const zeroImageOpacity = ConfigStore.normalize({
+    backgroundImage: "/tmp/bar.png",
+    backgroundImageOpacity: 0
+  });
+  assert.equal(zeroImageOpacity.backgroundImageOpacity, 0);
+  assert.equal(ConfigStore.resolvePillImageOpacity(zeroImageOpacity), 0);
+
+  const clampedImageOpacity = ConfigStore.normalize({
+    backgroundImage: "/tmp/bar.png",
+    backgroundImageOpacity: 150
+  });
+  assert.equal(clampedImageOpacity.backgroundImageOpacity, 100);
+  assert.equal(ConfigStore.resolvePillImageOpacity(clampedImageOpacity), 1.0);
+});
+
+test("border normalization, percentage width/opacity resolvers, and 4-corner SVG stroke path", () => {
+  const base = ConfigStore.defaults();
+  assert.equal(ConfigStore.resolveBorderOpacity(base), 0);
+  assert.equal(ConfigStore.resolveBorderWidthPx(base, 34), 0);
+
+  for (const style of ["solid", "dashed", "dotted", "double", "glow"]) {
+    const styled = ConfigStore.normalize({
+      borderStyle: style,
+      borderColor: "#89b4fa",
+      borderOpacity: 75,
+      borderWidthPercent: 6.0
+    });
+    assert.equal(styled.borderStyle, style);
+    assert.equal(styled.borderColor, "#89B4FA");
+    assert.equal(styled.borderOpacity, 75);
+    assert.equal(styled.borderWidthPercent, 6.0);
+    assert.equal(ConfigStore.resolveBorderOpacity(styled), 0.75);
+    assert.equal(ConfigStore.resolveBorderWidthPx(styled, 34), 2);
+    assert.equal(ConfigStore.resolveBorderWidthPx(styled, 80), 5);
+  }
+
+  // Invalid style falls back to none; 0% width & 0% opacity resolve cleanly to 0.
+  assert.equal(ConfigStore.normalize({ borderStyle: "zigzag" }).borderStyle, "none");
+  assert.equal(ConfigStore.normalize({ borderColor: "not-a-color" }).borderColor, "");
+  assert.equal(ConfigStore.normalize({ borderWidthPercent: 150 }).borderWidthPercent, 100.0);
+  assert.equal(ConfigStore.resolveBorderWidthPx({ borderStyle: "solid", borderWidthPercent: 0 }, 34), 0);
+  assert.equal(ConfigStore.resolveBorderWidthPx({ borderStyle: "solid", borderWidthPercent: 0.5 }, 34), 1);
+  assert.equal(ConfigStore.resolveBorderWidthPx({ borderStyle: "solid", borderWidthPercent: 35.0 }, 36), 12);
+  assert.equal(ConfigStore.resolveBorderOpacity({ borderStyle: "solid", borderOpacity: 0 }), 0);
+
+  // Full pill SVG path omits zero-length side lines and closes cleanly.
+  const pillPath = ConfigStore.roundedRectStrokePath(400, 36, 1, 18, 18, 18, 18);
+  assert.ok(pillPath.startsWith("M 18 1 L 382 1 A 17 17 0 0 1 399 18"));
+  assert.ok(pillPath.endsWith("Z"));
+  assert.equal(pillPath.includes("L 399 18"), false);
+
+  // Mixed corners: sharp TL/BR, rounded TR/BL.
+  const mixedPath = ConfigStore.roundedRectStrokePath(200, 40, 2, 0, 14, 0, 14);
+  assert.ok(mixedPath.startsWith("M 2 2 L 186 2 A 12 12 0 0 1 198 14"));
+  assert.ok(mixedPath.includes("L 198 38 L 14 38 A 12 12 0 0 1 2 26"));
+
+  // Degenerate dimensions return empty path safely.
+  assert.equal(ConfigStore.roundedRectStrokePath(4, 4, 2, 2, 2, 2, 2), "");
+  assert.equal(ConfigStore.roundedRectStrokePath(0, 40, 1, 0, 0, 0, 0), "");
+});
+
+test("per-corner in/out/straight cycling, legacy migration, flare margins, and SVG silhouettes", () => {
+  // Default is "in" on all 4 corners; cycle forward (in -> out -> straight -> in) and backward.
+  const base = ConfigStore.defaults();
+  assert.equal(base.cornerTopLeft, "in");
+  assert.equal(ConfigStore.nextCornerMode("in"), "out");
+  assert.equal(ConfigStore.nextCornerMode("out"), "straight");
+  assert.equal(ConfigStore.nextCornerMode("straight"), "in");
+  assert.equal(ConfigStore.prevCornerMode("in"), "straight");
+  assert.equal(ConfigStore.prevCornerMode("straight"), "out");
+  assert.equal(ConfigStore.prevCornerMode("out"), "in");
+
+  // Legacy boolean configs migrate cleanly (respecting legacy unroundedCornerStyle when present).
+  const legacyStraight = ConfigStore.normalize({
+    cornerTopLeft: true,
+    cornerTopRight: false,
+    cornerBottomLeft: false,
+    cornerBottomRight: true
+  });
+  assert.equal(legacyStraight.cornerTopLeft, "in");
+  assert.equal(legacyStraight.cornerTopRight, "straight");
+  assert.equal(legacyStraight.cornerBottomLeft, "straight");
+  assert.equal(legacyStraight.cornerBottomRight, "in");
+
+  const legacyOuter = ConfigStore.normalize({
+    unroundedCornerStyle: "outer",
+    cornerTopLeft: false,
+    cornerTopRight: false,
+    cornerBottomLeft: true,
+    cornerBottomRight: true
+  });
+  assert.equal(legacyOuter.cornerTopLeft, "out");
+  assert.equal(legacyOuter.cornerTopRight, "out");
+  assert.equal(legacyOuter.cornerBottomLeft, "in");
+  assert.equal(legacyOuter.cornerBottomRight, "in");
+
+  // Invalid mode falls back to default "in".
+  assert.equal(ConfigStore.normalize({ cornerTopLeft: "bevel" }).cornerTopLeft, "in");
+
+  // No flare margins when no corner is "out" or radius is 0.
+  assert.deepEqual(
+    ConfigStore.resolveOuterFlareMargins({ cornerTopLeft: "straight", cornerTopRight: "straight", cornerBottomLeft: "in", cornerBottomRight: "in" }, 18, false),
+    { active: false, left: 0, right: 0, top: 0, bottom: 0, radius: 0 }
+  );
+  assert.deepEqual(
+    ConfigStore.resolveOuterFlareMargins({ cornerTopLeft: "in", cornerTopRight: "in", cornerBottomLeft: "in", cornerBottomRight: "in" }, 18, false),
+    { active: false, left: 0, right: 0, top: 0, bottom: 0, radius: 0 }
+  );
+  assert.deepEqual(
+    ConfigStore.resolveOuterFlareMargins({ cornerTopLeft: "out", cornerTopRight: "out", cornerBottomLeft: "in", cornerBottomRight: "in" }, 0, false),
+    { active: false, left: 0, right: 0, top: 0, bottom: 0, radius: 0 }
+  );
+
+  // Horizontal top-notch (TL/TR "out"): flares left & right by radius; no top/bottom flare.
+  assert.deepEqual(
+    ConfigStore.resolveOuterFlareMargins({ cornerTopLeft: "out", cornerTopRight: "out", cornerBottomLeft: "in", cornerBottomRight: "in" }, 16, false, 300, 40),
+    { active: true, left: 16, right: 16, top: 0, bottom: 0, radius: 16 }
+  );
+
+  // Mixed per-corner: TL "straight", TR "out", BL "straight", BR "in" -> only right flares!
+  assert.deepEqual(
+    ConfigStore.resolveOuterFlareMargins({ cornerTopLeft: "straight", cornerTopRight: "out", cornerBottomLeft: "straight", cornerBottomRight: "in" }, 16, false, 300, 40),
+    { active: true, left: 0, right: 16, top: 0, bottom: 0, radius: 16 }
+  );
+
+  // Vertical bar (TL/BL "out"): flares top & bottom by radius; no left/right flare.
+  assert.deepEqual(
+    ConfigStore.resolveOuterFlareMargins({ cornerTopLeft: "out", cornerTopRight: "in", cornerBottomLeft: "out", cornerBottomRight: "in" }, 16, true, 40, 300),
+    { active: true, left: 0, right: 0, top: 16, bottom: 16, radius: 16 }
+  );
+
+  // Horizontal top-notch fill path (inset=0):
+  //   body 200x40, radius 16 -> leftFlare=16, rightFlare=16, total 232x40.
+  const topNotch = ConfigStore.pillSilhouettePath(200, 40, 16, false, "out", "out", "in", "in", 0);
+  assert.ok(topNotch.startsWith("M 0 0 L 232 0 A 16 16 0 0 0 216 16"));
+  assert.ok(topNotch.includes("A 16 16 0 0 1 200 40"));
+  assert.ok(topNotch.includes("A 16 16 0 0 1 16 24"));
+  assert.ok(topNotch.includes("A 16 16 0 0 0 0 0"));
+  assert.ok(topNotch.endsWith("Z"));
+
+  // Mixed 3-mode path on one bar: TL straight, TR out, BR in, BL straight (leftFlare=0, rightFlare=16).
+  const triMixed = ConfigStore.pillSilhouettePath(200, 40, 16, false, "straight", "out", "in", "straight", 0);
+  assert.ok(triMixed.startsWith("M 0 0 L 216 0 A 16 16 0 0 0 200 16"));
+  assert.ok(triMixed.includes("A 16 16 0 0 1 184 40"));
+  assert.ok(triMixed.includes("L 0 40 L 0 0 Z"));
+
+  // Exact parallel inward offset for border stroke (inset=4, flare=16):
+  //   rOut = 16 + 4 = 20, tipOffset = 2 * sqrt(16 * 4) = 16.
+  const insetNotch = ConfigStore.pillSilhouettePath(200, 40, 16, false, "out", "out", "in", "in", 4);
+  assert.ok(insetNotch.startsWith("M 16 4 L 216 4 A 20 20 0 0 0 212 16"));
+  assert.ok(insetNotch.includes("A 12 12 0 0 1 200 36"));
+  assert.ok(insetNotch.includes("A 20 20 0 0 0 16 4"));
+  assert.ok(insetNotch.endsWith("Z"));
+
+  // Deep inset (inset >= flare) degrades outer corners cleanly to straight inside silhouette.
+  const deepInset = ConfigStore.pillSilhouettePath(200, 40, 8, false, "out", "out", "in", "in", 10);
+  assert.equal(deepInset, "M 18 10 L 198 10 L 198 30 L 18 30 L 18 10 Z");
+
+  // Vertical left-dock notch (TL/BL "out", TR/BR "in"):
+  const leftDock = ConfigStore.pillSilhouettePath(40, 200, 16, true, "out", "in", "in", "out", 0);
+  assert.ok(leftDock.startsWith("M 0 0 A 16 16 0 0 0 16 16"));
+  assert.ok(leftDock.includes("A 16 16 0 0 1 40 32"));
+  assert.ok(leftDock.includes("A 16 16 0 0 1 24 216"));
+  assert.ok(leftDock.includes("A 16 16 0 0 0 0 232"));
+  assert.ok(leftDock.endsWith("Z"));
+
+  // All straight/in mix has zero flare and zero concave arcs.
+  const straightTop = ConfigStore.pillSilhouettePath(200, 40, 16, false, "straight", "straight", "in", "in", 0);
+  assert.ok(straightTop.startsWith("M 0 0 L 200 0 L 200 24 A 16 16 0 0 1 184 40"));
+  assert.equal(straightTop.includes("0 0 0"), false);
+
+  // Degenerate dimensions return empty string safely.
+  assert.equal(ConfigStore.pillSilhouettePath(0, 40, 16, false, "out", "out", "in", "in", 0), "");
+  assert.equal(ConfigStore.pillSilhouettePath(20, 20, 10, false, "out", "out", "in", "in", 10), "");
+});
+
+test("independent per-corner radius percent defaults, migration, flares, and SVG paths", () => {
+  // Defaults initialize all 4 corners to 100%; legacy single cornerRadiusPercent migrates to all 4.
+  const base = ConfigStore.defaults();
+  assert.equal(base.cornerTopLeftRadiusPercent, 100);
+  assert.equal(base.cornerTopRightRadiusPercent, 100);
+  assert.equal(base.cornerBottomLeftRadiusPercent, 100);
+  assert.equal(base.cornerBottomRightRadiusPercent, 100);
+
+  const migrated = ConfigStore.normalize({ cornerRadiusPercent: 45.5 });
+  assert.equal(migrated.cornerTopLeftRadiusPercent, 45.5);
+  assert.equal(migrated.cornerTopRightRadiusPercent, 45.5);
+  assert.equal(migrated.cornerBottomLeftRadiusPercent, 45.5);
+  assert.equal(migrated.cornerBottomRightRadiusPercent, 45.5);
+
+  // Explicit per-corner overrides preserve 2-decimal precision and clamp to [0, 100].
+  const custom = ConfigStore.normalize({
+    cornerRadiusPercent: 100,
+    cornerTopLeft: "out",
+    cornerTopRight: "out",
+    cornerBottomLeft: "in",
+    cornerBottomRight: "in",
+    cornerTopLeftRadiusPercent: 100,
+    cornerTopRightRadiusPercent: 40.25,
+    cornerBottomLeftRadiusPercent: 50,
+    cornerBottomRightRadiusPercent: 0
+  });
+  assert.equal(custom.cornerTopLeftRadiusPercent, 100);
+  assert.equal(custom.cornerTopRightRadiusPercent, 40.25);
+  assert.equal(custom.cornerBottomLeftRadiusPercent, 50);
+  assert.equal(custom.cornerBottomRightRadiusPercent, 0);
+
+  // Resolve independent pixel radii for thickness=40 (max radius 20px).
+  const radii = ConfigStore.resolveCornerRadii(custom, 40);
+  assert.deepEqual(radii, { topLeft: 20, topRight: 8, bottomLeft: 10, bottomRight: 0 });
+
+  // Asymmetric outer flare margins: left flares 20px (TL), right flares 8px (TR).
+  assert.deepEqual(
+    ConfigStore.resolveOuterFlareMargins(custom, radii, false, 200, 40),
+    { active: true, left: 20, right: 8, top: 0, bottom: 0, radius: 20 }
+  );
+
+  // Path reflects 20px TL outer, 8px TR outer, 0px BR straight, 10px BL inner.
+  //   bx0 = 20, bx1 = 220, totalW = 228, bh = 40.
+  const asymPath = ConfigStore.pillSilhouettePath(200, 40, radii, false, "out", "out", "in", "in", 0);
+  assert.ok(asymPath.startsWith("M 0 0 L 228 0 A 8 8 0 0 0 220 8"));
+  assert.ok(asymPath.includes("L 220 40 L 30 40 A 10 10 0 0 1 20 30"));
+  assert.ok(asymPath.includes("A 20 20 0 0 0 0 0 Z"));
+
+  // Per-corner inset threshold: inset=9 is >= TR flare (8) so TR degrades to straight while TL (20) stays concave!
+  const partialInset = ConfigStore.pillSilhouettePath(200, 40, radii, false, "out", "out", "in", "in", 9);
+  assert.ok(partialInset.includes("A 29 29 0 0 0")); // TL concave arc (20 + 9 = 29)
+  assert.equal(partialInset.includes("A 17 17 0 0 0"), false); // TR (8 + 9) degraded cleanly to straight
+
+  // Outer corner with 0% radius produces zero flare cleanly.
+  const zeroOut = ConfigStore.normalize({ cornerTopLeft: "out", cornerTopLeftRadiusPercent: 0 });
+  assert.deepEqual(
+    ConfigStore.resolveOuterFlareMargins(zeroOut, ConfigStore.resolveCornerRadii(zeroOut, 40), false, 200, 40),
+    { active: false, left: 0, right: 0, top: 0, bottom: 0, radius: 0 }
+  );
+});
+
+test("resolveDragPlacement handles free offsets, magnetic edge/center snaps, and perpendicular flips", () => {
+  const base = {
+    screenWidth: 1920,
+    screenHeight: 1080,
+    startVertical: false,
+    currentVertical: false,
+    grabOffsetX: 400,
+    grabOffsetY: 20,
+    horizWidth: 800,
+    horizHeight: 40,
+    vertWidth: 40,
+    vertHeight: 600,
+    snapThresholdPx: 12
+  };
+
+  // 1. Magnetic snap to top-center when dragging near top edge and horizontal center.
+  const topCenter = ConfigStore.resolveDragPlacement({
+    ...base,
+    pointerX: 968, // rawX = 568, centerX = 560 (dist 8 <= 12)
+    pointerY: 28   // rawY = 8, minY = 0 (dist 8 <= 12)
+  });
+  assert.equal(topCenter.vertical, false);
+  assert.equal(topCenter.position, "top");
+  assert.equal(topCenter.barAlignment, "center");
+  assert.equal(topCenter.snapX, "center");
+  assert.equal(topCenter.snapY, "start");
+  assert.equal(topCenter.offsetTopPercent, 0);
+  assert.equal(topCenter.offsetLeftPercent, 0);
+  assert.equal(topCenter.offsetRightPercent, 0);
+
+  // 2. Free placement in bottom-left quadrant updates position="bottom", barAlignment="start", and exact % offsets.
+  const freeBL = ConfigStore.resolveDragPlacement({
+    ...base,
+    pointerX: 700, // rawX = 300 -> 300/1920 = 15.63%
+    pointerY: 820  // rawY = 800 -> bottom margin = 1080 - 840 = 240 -> 240/1080 = 22.22%
+  });
+  assert.equal(freeBL.vertical, false);
+  assert.equal(freeBL.position, "bottom");
+  assert.equal(freeBL.barAlignment, "start");
+  assert.equal(freeBL.snapX, "");
+  assert.equal(freeBL.snapY, "");
+  assert.equal(freeBL.offsetLeftPercent, 15.63);
+  assert.equal(freeBL.offsetBottomPercent, 22.22);
+  assert.equal(freeBL.offsetTopPercent, 0);
+  assert.equal(freeBL.offsetRightPercent, 0);
+
+  // 3. Placement just outside the 12px snap threshold stays free without snapping.
+  const nearEdgeFree = ConfigStore.resolveDragPlacement({
+    ...base,
+    pointerX: 976, // rawX = 576 (16px from center 560 > 12)
+    pointerY: 36   // rawY = 16 (16px from top 0 > 12)
+  });
+  assert.equal(nearEdgeFree.snapX, "");
+  assert.equal(nearEdgeFree.snapY, "");
+  assert.equal(nearEdgeFree.x, 576);
+  assert.equal(nearEdgeFree.y, 16);
+  assert.equal(nearEdgeFree.barAlignment, "end");
+  assert.ok(nearEdgeFree.offsetTopPercent > 0);
+
+  // 4. Dragging a horizontal bar all the way to the top-left corner does NOT accidentally flip vertical!
+  const topLeftCorner = ConfigStore.resolveDragPlacement({
+    ...base,
+    grabOffsetX: 30,
+    pointerX: 32,
+    pointerY: 22
+  });
+  assert.equal(topLeftCorner.vertical, false);
+  assert.equal(topLeftCorner.position, "top");
+  assert.equal(topLeftCorner.barAlignment, "start");
+  assert.equal(topLeftCorner.offsetLeftPercent, 0);
+  assert.equal(topLeftCorner.offsetTopPercent, 0);
+
+  // 5. Pulling close to the middle of the left perpendicular edge flips cleanly to vertical left bar!
+  const flipLeft = ConfigStore.resolveDragPlacement({
+    ...base,
+    pointerX: 40,
+    pointerY: 540
+  });
+  assert.equal(flipLeft.vertical, true);
+  assert.equal(flipLeft.flipped, true);
+  assert.equal(flipLeft.position, "left");
+  assert.equal(flipLeft.barAlignment, "center");
+  assert.equal(flipLeft.offsetLeftPercent, 0);
+
+  // 6. Hysteresis keeps vertical orientation inside the exit band, and flips back to horizontal further inward.
+  const stayVert = ConfigStore.resolveDragPlacement({
+    ...base,
+    currentVertical: true,
+    pointerX: 120, // between enterX (~106) and exitX (~154)
+    pointerY: 540
+  });
+  assert.equal(stayVert.vertical, true);
+
+  const returnHoriz = ConfigStore.resolveDragPlacement({
+    ...base,
+    currentVertical: true,
+    pointerX: 250,
+    pointerY: 540
+  });
+  assert.equal(returnHoriz.vertical, false);
+
+  // 7. Vertical bar pulling near top edge flips smoothly to horizontal top bar.
+  const vertToTop = ConfigStore.resolveDragPlacement({
+    ...base,
+    startVertical: true,
+    currentVertical: true,
+    grabOffsetX: 20,
+    grabOffsetY: 300,
+    pointerX: 960,
+    pointerY: 30
+  });
+  assert.equal(vertToTop.vertical, false);
+  assert.equal(vertToTop.position, "top");
+  assert.equal(vertToTop.barAlignment, "center");
+
+  // 8. Outer flares align cleanly so dropping at left edge gives offsetLeftPercent = 0 with visual x = flare.left.
+  const withFlares = ConfigStore.resolveDragPlacement({
+    ...base,
+    grabOffsetX: 20,
+    pointerX: 40,
+    pointerY: 25,
+    outerFlaresHoriz: { active: true, left: 20, right: 20, top: 0, bottom: 0, radius: 20 }
+  });
+  assert.equal(withFlares.x, 20);
+  assert.equal(withFlares.snapX, "start");
+  assert.equal(withFlares.offsetLeftPercent, 0);
+});
+
+test("resolveTooltipAnchor aligns smaller centered tray icons to the bar strip edge consistently", () => {
+  // On a 50px top bar, a full-height BarWidget (height 50) and a centered 27px
+  // System Tray TrayItem (like Voxtype) must produce the exact same Y offset (50 + 6 = 56).
+  const fullWidget = ConfigStore.resolveTooltipAnchor({
+    position: "top",
+    targetCenterX: 948,
+    targetCenterY: 25,
+    stripX: 300,
+    stripY: 0,
+    stripWidth: 900,
+    stripHeight: 50,
+    popupWidth: 180,
+    popupHeight: 34,
+    windowLeft: 0,
+    windowTop: 0,
+    screenWidth: 1600,
+    screenHeight: 1000
+  });
+  const trayItem = ConfigStore.resolveTooltipAnchor({
+    position: "top",
+    targetCenterX: 868,
+    targetCenterY: 25,
+    stripX: 300,
+    stripY: 0,
+    stripWidth: 900,
+    stripHeight: 50,
+    popupWidth: 140,
+    popupHeight: 34,
+    windowLeft: 0,
+    windowTop: 0,
+    screenWidth: 1600,
+    screenHeight: 1000
+  });
+  assert.equal(fullWidget.y, 56);
+  assert.equal(trayItem.y, 56);
+  assert.equal(trayItem.x, 798); // 868 - 140/2
+
+  // Bottom bar places tooltip 6px above strip top, or flips below when too close to screen top.
+  const bottomNormal = ConfigStore.resolveTooltipAnchor({
+    position: "bottom",
+    targetCenterX: 500,
+    targetCenterY: 25,
+    stripX: 100,
+    stripY: 0,
+    stripWidth: 800,
+    stripHeight: 50,
+    popupWidth: 120,
+    popupHeight: 34,
+    windowLeft: 0,
+    windowTop: 950,
+    screenWidth: 1600,
+    screenHeight: 1000
+  });
+  assert.equal(bottomNormal.y, -40); // 0 - 34 - 6
+
+  // Left and right vertical bars anchor 6px outside the 50px vertical strip width.
+  const leftBar = ConfigStore.resolveTooltipAnchor({
+    position: "left",
+    targetCenterX: 25,
+    targetCenterY: 400,
+    stripX: 0,
+    stripY: 100,
+    stripWidth: 50,
+    stripHeight: 700,
+    popupWidth: 120,
+    popupHeight: 34,
+    windowLeft: 0,
+    windowTop: 0,
+    screenWidth: 1600,
+    screenHeight: 1000
+  });
+  assert.equal(leftBar.x, 56);
+  assert.equal(leftBar.y, 383);
+
+  const rightBar = ConfigStore.resolveTooltipAnchor({
+    position: "right",
+    targetCenterX: 25,
+    targetCenterY: 400,
+    stripX: 0,
+    stripY: 100,
+    stripWidth: 50,
+    stripHeight: 700,
+    popupWidth: 120,
+    popupHeight: 34,
+    windowLeft: 1550,
+    windowTop: 0,
+    screenWidth: 1600,
+    screenHeight: 1000
+  });
+  assert.equal(rightBar.x, -126); // 0 - 120 - 6
+  assert.equal(rightBar.y, 383);
+
+  // Top bar floated near bottom of screen flips tooltip cleanly above strip.
+  const topNearBottom = ConfigStore.resolveTooltipAnchor({
+    position: "top",
+    targetCenterX: 500,
+    targetCenterY: 965,
+    stripX: 100,
+    stripY: 940,
+    stripWidth: 800,
+    stripHeight: 50,
+    popupWidth: 120,
+    popupHeight: 34,
+    windowLeft: 0,
+    windowTop: 0,
+    screenWidth: 1600,
+    screenHeight: 1000
+  });
+  assert.equal(topNearBottom.y, 900); // 940 - 34 - 6
 });

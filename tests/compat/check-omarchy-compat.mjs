@@ -209,7 +209,7 @@ test("Omarchy runtime contract: required qs.Commons, qs.Ui components & CLI help
     );
   }
 
-  for (const cli of ["omarchy-dock", "omarchy-toggle-bar", "omarchy-bar", "omarchy-plugin-validate"]) {
+  for (const cli of ["omarchy-dock", "omarchy-toggle-bar", "omarchy-bar", "omarchy-plugin-validate", "omarchy-file-select"]) {
     assert.equal(
       fs.existsSync(path.join(OMARCHY_PATH, "bin", cli)),
       true,
