@@ -472,6 +472,12 @@ Item {
         }
 
         Timer {
+          id: scrollRevealTimer
+          interval: 900
+          repeat: false
+        }
+
+        Timer {
           id: horizontalEdgePageTimer
           interval: 420
           repeat: true
@@ -534,6 +540,7 @@ Item {
             onWheel: function(event) {
               if (panel.panelDragging) return
               if (panel.isVertical) {
+                if (flick.contentHeight > flick.height + 1) scrollRevealTimer.restart()
                 Util.wheelScroll(flick, event, Math.max(Style.space(96), Math.round(panel.metrics.cellHeight * 1.1)))
                 return
               }
@@ -573,6 +580,12 @@ Item {
               flickableDirection: panel.isVertical ? Flickable.VerticalFlick : Flickable.HorizontalFlick
               boundsBehavior: panel.isVertical ? Flickable.StopAtBounds : Flickable.DragOverBounds
               interactive: !panel.panelDragging && !verticalScrollMouse.dragging
+
+              onContentYChanged: {
+                if (panel.isVertical && panel.animateSlots && flick.contentHeight > flick.height + 1) {
+                  scrollRevealTimer.restart()
+                }
+              }
 
               onDragStarted: {
                 pageSnapAnim.stop()
@@ -852,7 +865,9 @@ Item {
             }
           }
 
-          // --- Interactive Vertical Scrollbar (Down Scroll Mode) ---
+          // --- Auto-Hiding Interactive Vertical Scrollbar Overlay (Down Scroll Mode) ---
+          // Floats on the screen's right edge with zero impact on grid centering,
+          // staying hidden until actively scrolling or hovered/dragged.
           Item {
             id: verticalScrollbar
             readonly property var geom: DockLogic.scrollbarGeometry(
@@ -863,51 +878,62 @@ Item {
               Style.space(32)
             )
             readonly property bool active: verticalScrollMouse.containsMouse || verticalScrollMouse.dragging
+            readonly property bool revealed: active || flick.moving || scrollRevealTimer.running
 
             visible: panel.isVertical && geom.scrollable && !panel.panelDragging
-            width: Style.space(16)
+            width: Style.space(20)
             height: viewport.height
             y: viewport.y
-            x: Math.min(panelRoot.width - width - Style.space(2), viewport.x + viewport.width + Style.space(4))
+            anchors.right: panelRoot.right
+            anchors.rightMargin: 0
             z: 20
 
-            // Subtle translucent track rail.
-            Rectangle {
-              anchors.horizontalCenter: parent.horizontalCenter
-              anchors.top: parent.top
-              anchors.bottom: parent.bottom
-              width: verticalScrollbar.active ? Style.space(7) : Style.space(4)
-              radius: width / 2
-              color: Util.alpha(Commons.Color.menu.background, verticalScrollbar.active ? 0.52 : 0.24)
-              border.width: verticalScrollbar.active ? 1 : 0
-              border.color: Util.alpha("#FFFFFF", 0.16)
+            Item {
+              anchors.fill: parent
+              opacity: verticalScrollbar.revealed ? 1.0 : 0.0
 
-              Behavior on width {
-                NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+              Behavior on opacity {
+                NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic }
               }
-              Behavior on color {
-                ColorAnimation { duration: Style.duration(120) }
-              }
-            }
 
-            // Draggable scrollbar thumb.
-            Rectangle {
-              anchors.horizontalCenter: parent.horizontalCenter
-              y: verticalScrollbar.geom.thumbPos
-              width: verticalScrollbar.active ? Style.space(7) : Style.space(4)
-              height: verticalScrollbar.geom.thumbLength
-              radius: width / 2
-              color: verticalScrollMouse.dragging
-                ? Commons.Color.accent
-                : (verticalScrollMouse.containsMouse
-                  ? Util.alpha(Commons.Color.accent, 0.85)
-                  : Util.alpha("#FFFFFF", flick.moving ? 0.68 : 0.34))
+              // Subtle translucent track rail.
+              Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: verticalScrollbar.active ? Style.space(7) : Style.space(4)
+                radius: width / 2
+                color: Util.alpha(Commons.Color.menu.background, verticalScrollbar.active ? 0.56 : 0.30)
+                border.width: verticalScrollbar.active ? 1 : 0
+                border.color: Util.alpha("#FFFFFF", 0.16)
 
-              Behavior on width {
-                NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+                Behavior on width {
+                  NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+                }
+                Behavior on color {
+                  ColorAnimation { duration: Style.duration(120) }
+                }
               }
-              Behavior on color {
-                ColorAnimation { duration: Style.duration(120) }
+
+              // Draggable scrollbar thumb.
+              Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: verticalScrollbar.geom.thumbPos
+                width: verticalScrollbar.active ? Style.space(7) : Style.space(4)
+                height: verticalScrollbar.geom.thumbLength
+                radius: width / 2
+                color: verticalScrollMouse.dragging
+                  ? Commons.Color.accent
+                  : (verticalScrollMouse.containsMouse
+                    ? Util.alpha(Commons.Color.accent, 0.85)
+                    : Util.alpha("#FFFFFF", 0.68))
+
+                Behavior on width {
+                  NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+                }
+                Behavior on color {
+                  ColorAnimation { duration: Style.duration(120) }
+                }
               }
             }
 
@@ -944,7 +970,10 @@ Item {
                 scrollToThumbY(mouse.y - grabOffsetY)
               }
 
-              onReleased: dragging = false
+              onReleased: {
+                if (dragging) scrollRevealTimer.restart()
+                dragging = false
+              }
               onCanceled: dragging = false
             }
           }

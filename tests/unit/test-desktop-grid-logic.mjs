@@ -62,6 +62,23 @@ test("computeGridMetrics computes responsive screen geometry and guards extreme 
   assert.equal(m1080.gridHeight, m1080.cellHeight * 4);
   assert.ok(m1080.iconSize >= 48 && m1080.iconSize <= 64);
 
+  // Equal left/right and top/bottom margins keep the grid centered within <= 1px.
+  const rightGap1080 = m1080.screenWidth - (m1080.gridOffsetX + m1080.gridWidth);
+  const bottomGap1080 = m1080.screenHeight - (m1080.gridOffsetY + m1080.gridHeight);
+  assert.ok(Math.abs(m1080.gridOffsetX - rightGap1080) <= 1);
+  assert.ok(Math.abs(m1080.gridOffsetY - bottomGap1080) <= 1);
+
+  const m1600 = DesktopGrid.computeGridMetrics(1600, 1000, {
+    desktopAppsColumns: 6,
+    desktopAppsRows: 5,
+    desktopAppsMarginTopPercent: 4.0,
+    desktopAppsMarginBottomPercent: 4.0,
+    desktopAppsMarginLeftPercent: 2.0,
+    desktopAppsMarginRightPercent: 2.0
+  });
+  assert.equal(m1600.gridOffsetX, m1600.screenWidth - (m1600.gridOffsetX + m1600.gridWidth));
+  assert.equal(m1600.gridOffsetY, m1600.screenHeight - (m1600.gridOffsetY + m1600.gridHeight));
+
   // Focus/hover tile box wraps snugly around icon + label rather than filling giant cells.
   assert.ok(m1080.tileWidth < m1080.cellWidth);
   assert.ok(m1080.tileHeight < m1080.cellHeight);
