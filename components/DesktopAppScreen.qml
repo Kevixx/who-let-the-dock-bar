@@ -451,7 +451,7 @@ Item {
               contentHeight: panel.isVertical ? panel.verticalContentHeight : height
               flickableDirection: panel.isVertical ? Flickable.VerticalFlick : Flickable.HorizontalFlick
               boundsBehavior: panel.isVertical ? Flickable.StopAtBounds : Flickable.DragOverBounds
-              interactive: !panel.panelDragging
+              interactive: !panel.panelDragging && !verticalScrollMouse.dragging
 
               onDragStarted: {
                 pageSnapAnim.stop()
@@ -526,20 +526,22 @@ Item {
                     // Landing slot placeholder while this app is being dragged.
                     Rectangle {
                       visible: tile.isBeingDragged
-                      anchors.fill: parent
-                      anchors.margins: Style.space(6)
+                      anchors.centerIn: parent
+                      width: panel.metrics.tileWidth
+                      height: panel.metrics.tileHeight
                       radius: Style.space(14)
                       color: Util.alpha(Commons.Color.accent, 0.14)
                       border.width: Math.max(1, Style.space(2))
                       border.color: Util.alpha(Commons.Color.accent, 0.55)
                     }
 
-                    // Interactive tile surface.
+                    // Interactive tile surface hugging the app icon + label cleanly.
                     Rectangle {
                       id: tileCard
                       visible: !tile.isBeingDragged
-                      anchors.fill: parent
-                      anchors.margins: Style.space(5)
+                      anchors.centerIn: parent
+                      width: panel.metrics.tileWidth
+                      height: panel.metrics.tileHeight
                       radius: Style.space(14)
                       color: tile.isGlass
                         ? Util.alpha(Commons.Color.menu.background, tile.hovered ? 0.74 : 0.56)
@@ -559,7 +561,7 @@ Item {
 
                       Column {
                         anchors.centerIn: parent
-                        width: parent.width - Style.space(12)
+                        width: Math.max(panel.metrics.iconSize, parent.width - Style.space(10))
                         spacing: tile.showLabel ? Style.space(6) : 0
 
                         Item {
@@ -636,39 +638,41 @@ Item {
                           }
                         }
                       }
+                    }
 
-                      // Sleek hover pill label in Icon-Only mode so unfamiliar icons stay identifiable.
-                      Rectangle {
-                        visible: !tile.showLabel && tile.hovered
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        anchors.bottom: parent.bottom
-                        anchors.bottomMargin: Style.space(4)
-                        width: Math.min(parent.width - Style.space(6), iconOnlyHoverText.implicitWidth + Style.space(12))
-                        height: iconOnlyHoverText.implicitHeight + Style.space(4)
-                        radius: height / 2
-                        color: Util.alpha(Commons.Color.menu.background, 0.86)
-                        border.width: 1
-                        border.color: Util.alpha(Commons.Color.popups.text, 0.22)
+                    // Sleek hover pill label in Icon-Only mode positioned cleanly beneath the focus box.
+                    Rectangle {
+                      visible: !tile.isBeingDragged && !tile.showLabel && tile.hovered
+                      anchors.horizontalCenter: tileCard.horizontalCenter
+                      anchors.top: tileCard.bottom
+                      anchors.topMargin: Style.space(4)
+                      width: Math.min(tile.width - Style.space(6), iconOnlyHoverText.implicitWidth + Style.space(14))
+                      height: iconOnlyHoverText.implicitHeight + Style.space(4)
+                      radius: height / 2
+                      color: Util.alpha(Commons.Color.menu.background, 0.86)
+                      border.width: 1
+                      border.color: Util.alpha(Commons.Color.popups.text, 0.22)
 
-                        Text {
-                          id: iconOnlyHoverText
-                          anchors.centerIn: parent
-                          width: parent.width - Style.space(10)
-                          text: tile.modelData.name
-                          textFormat: Text.PlainText
-                          horizontalAlignment: Text.AlignHCenter
-                          elide: Text.ElideRight
-                          color: Commons.Color.popups.text
-                          font.family: Style.font.menuFamily
-                          font.pixelSize: Math.max(9, Style.font.caption - 1)
-                          font.weight: Font.Medium
-                        }
+                      Text {
+                        id: iconOnlyHoverText
+                        anchors.centerIn: parent
+                        width: parent.width - Style.space(10)
+                        text: tile.modelData.name
+                        textFormat: Text.PlainText
+                        horizontalAlignment: Text.AlignHCenter
+                        elide: Text.ElideRight
+                        color: Commons.Color.popups.text
+                        font.family: Style.font.menuFamily
+                        font.pixelSize: Math.max(9, Style.font.caption - 1)
+                        font.weight: Font.Medium
                       }
                     }
 
                     MouseArea {
                       id: tileMouse
-                      anchors.fill: parent
+                      anchors.centerIn: parent
+                      width: panel.metrics.tileWidth
+                      height: panel.metrics.tileHeight
                       hoverEnabled: true
                       acceptedButtons: Qt.LeftButton | Qt.RightButton
                       cursorShape: panel.panelDragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
@@ -720,21 +724,102 @@ Item {
                 }
               }
             }
+          }
 
-            // Minimal vertical scrollbar indicator when scrolling down.
+          // --- Interactive Vertical Scrollbar (Down Scroll Mode) ---
+          Item {
+            id: verticalScrollbar
+            readonly property var geom: DockLogic.scrollbarGeometry(
+              flick.contentY,
+              flick.contentHeight,
+              flick.height,
+              height,
+              Style.space(32)
+            )
+            readonly property bool active: verticalScrollMouse.containsMouse || verticalScrollMouse.dragging
+
+            visible: panel.isVertical && geom.scrollable && !panel.panelDragging
+            width: Style.space(16)
+            height: viewport.height
+            y: viewport.y
+            x: Math.min(panelRoot.width - width - Style.space(2), viewport.x + viewport.width + Style.space(4))
+            z: 20
+
+            // Subtle translucent track rail.
             Rectangle {
-              visible: panel.isVertical && flick.contentHeight > flick.height + 2
-              anchors.right: parent.right
-              anchors.rightMargin: -Style.space(8)
-              width: Style.space(4)
+              anchors.horizontalCenter: parent.horizontalCenter
+              anchors.top: parent.top
+              anchors.bottom: parent.bottom
+              width: verticalScrollbar.active ? Style.space(7) : Style.space(4)
               radius: width / 2
-              height: Math.max(Style.space(28), Math.round(flick.height * (flick.height / Math.max(1, flick.contentHeight))))
-              y: Math.round((flick.contentY / Math.max(1, flick.contentHeight - flick.height)) * Math.max(0, flick.height - height))
-              color: Util.alpha("#FFFFFF", (flick.moving || panel.panelDragging) ? 0.58 : 0.22)
+              color: Util.alpha(Commons.Color.menu.background, verticalScrollbar.active ? 0.52 : 0.24)
+              border.width: verticalScrollbar.active ? 1 : 0
+              border.color: Util.alpha("#FFFFFF", 0.16)
 
-              Behavior on color {
-                ColorAnimation { duration: Style.duration(180) }
+              Behavior on width {
+                NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
               }
+              Behavior on color {
+                ColorAnimation { duration: Style.duration(120) }
+              }
+            }
+
+            // Draggable scrollbar thumb.
+            Rectangle {
+              anchors.horizontalCenter: parent.horizontalCenter
+              y: verticalScrollbar.geom.thumbPos
+              width: verticalScrollbar.active ? Style.space(7) : Style.space(4)
+              height: verticalScrollbar.geom.thumbLength
+              radius: width / 2
+              color: verticalScrollMouse.dragging
+                ? Commons.Color.accent
+                : (verticalScrollMouse.containsMouse
+                  ? Util.alpha(Commons.Color.accent, 0.85)
+                  : Util.alpha("#FFFFFF", flick.moving ? 0.68 : 0.34))
+
+              Behavior on width {
+                NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+              }
+              Behavior on color {
+                ColorAnimation { duration: Style.duration(120) }
+              }
+            }
+
+            MouseArea {
+              id: verticalScrollMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+              preventStealing: true
+
+              property bool dragging: false
+              property real grabOffsetY: 0
+
+              function scrollToThumbY(targetThumbY) {
+                const g = verticalScrollbar.geom
+                if (!g.scrollable) return
+                flick.contentY = DockLogic.scrollOffsetFromThumb(targetThumbY, g.maxThumbTravel, g.maxScroll)
+              }
+
+              onPressed: function(mouse) {
+                const g = verticalScrollbar.geom
+                if (!g.scrollable) return
+                dragging = true
+                if (mouse.y >= g.thumbPos && mouse.y <= g.thumbPos + g.thumbLength) {
+                  grabOffsetY = mouse.y - g.thumbPos
+                } else {
+                  grabOffsetY = g.thumbLength / 2
+                  scrollToThumbY(mouse.y - grabOffsetY)
+                }
+              }
+
+              onPositionChanged: function(mouse) {
+                if (!dragging) return
+                scrollToThumbY(mouse.y - grabOffsetY)
+              }
+
+              onReleased: dragging = false
+              onCanceled: dragging = false
             }
           }
 
@@ -875,10 +960,8 @@ Item {
           Rectangle {
             id: dragGhost
             visible: panel.panelDragging && panel.dragApp !== null
-            width: Math.min(panel.metrics.cellWidth, Math.max(panel.metrics.iconSize + Style.space(28), Style.space(84)))
-            height: panel.tileStyle === "iconOnly"
-              ? (panel.metrics.iconSize + Style.space(22))
-              : Math.min(panel.metrics.cellHeight, panel.metrics.iconSize + Style.space(48))
+            width: panel.metrics.tileWidth
+            height: panel.metrics.tileHeight
             x: Math.round(panel.dragScreenPos.x - width / 2)
             y: Math.round(panel.dragScreenPos.y - height / 2)
             radius: Style.space(16)

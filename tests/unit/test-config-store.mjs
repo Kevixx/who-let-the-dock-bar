@@ -1413,6 +1413,7 @@ test("wallpaper app screen config defaults, normalization, clamping, and order s
   assert.equal(def.desktopAppsColumns, 6);
   assert.equal(def.desktopAppsRows, 4);
   assert.equal(def.desktopAppsIconSizePercent, 5.2);
+  assert.equal(def.desktopAppsTilePaddingPercent, 28);
   assert.deepEqual(def.desktopAppsDisplays, [ConfigStore.PRIMARY_DISPLAY_TOKEN]);
   assert.deepEqual(def.desktopAppsOrder, []);
 
@@ -1423,6 +1424,7 @@ test("wallpaper app screen config defaults, normalization, clamping, and order s
     desktopAppsColumns: 99,
     desktopAppsRows: 1,
     desktopAppsIconSizePercent: 25,
+    desktopAppsTilePaddingPercent: 450,
     desktopAppsMarginTopPercent: -5,
     desktopAppsMarginBottomPercent: 60,
     desktopAppsMarginLeftPercent: 8.256,
@@ -1436,6 +1438,7 @@ test("wallpaper app screen config defaults, normalization, clamping, and order s
   assert.equal(norm.desktopAppsColumns, 16);
   assert.equal(norm.desktopAppsRows, 2);
   assert.equal(norm.desktopAppsIconSizePercent, 14);
+  assert.equal(norm.desktopAppsTilePaddingPercent, 300);
   assert.equal(norm.desktopAppsMarginTopPercent, 0);
   assert.equal(norm.desktopAppsMarginBottomPercent, 40);
   assert.equal(norm.desktopAppsMarginLeftPercent, 8.26);

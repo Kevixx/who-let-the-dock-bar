@@ -62,6 +62,31 @@ test("computeGridMetrics computes responsive screen geometry and guards extreme 
   assert.equal(m1080.gridHeight, m1080.cellHeight * 4);
   assert.ok(m1080.iconSize >= 48 && m1080.iconSize <= 64);
 
+  // Focus/hover tile box wraps snugly around icon + label rather than filling giant cells.
+  assert.ok(m1080.tileWidth < m1080.cellWidth);
+  assert.ok(m1080.tileHeight < m1080.cellHeight);
+  assert.ok(m1080.tileWidth > m1080.iconSize);
+  assert.ok(m1080.tileHeight > m1080.iconSize);
+
+  const tight = DesktopGrid.computeGridMetrics(1920, 1080, {
+    desktopAppsColumns: 6,
+    desktopAppsRows: 4,
+    desktopAppsIconSizePercent: 5.2,
+    desktopAppsTilePaddingPercent: 0,
+    desktopAppsTileStyle: "iconOnly"
+  });
+  const roomy = DesktopGrid.computeGridMetrics(1920, 1080, {
+    desktopAppsColumns: 6,
+    desktopAppsRows: 4,
+    desktopAppsIconSizePercent: 5.2,
+    desktopAppsTilePaddingPercent: 90,
+    desktopAppsTileStyle: "iconOnly"
+  });
+  assert.ok(tight.tileWidth < m1080.tileWidth);
+  assert.ok(roomy.tileWidth > tight.tileWidth);
+  assert.ok(roomy.tileWidth <= roomy.cellWidth - 6);
+  assert.ok(roomy.tileHeight <= roomy.cellHeight - 6);
+
   // 4K screen scales proportionally.
   const m4k = DesktopGrid.computeGridMetrics(3840, 2160, {
     desktopAppsColumns: 6,

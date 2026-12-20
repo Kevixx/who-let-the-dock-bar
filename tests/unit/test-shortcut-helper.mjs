@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { loadLib } from "./load-lib.mjs";
 
 const ShortcutHelper = loadLib("ShortcutHelper.js");
@@ -198,9 +200,158 @@ test("search bar shortcut coexists cleanly and deduplicates with global and isla
   assert.equal(ShortcutHelper.detectSearchBinding(s4.content), "");
 
   // Removing search shortcut leaves other bindings untouched.
-  const s5 = ShortcutHelper.applySearchToggleBinding(s4.content, "ALT + SPACE");
+  const s5 = ShortcutHelper.applySearchToggleBinding(s4.content, "ALT + SHIFT + SPACE");
   const s6 = ShortcutHelper.removeSearchToggleBinding(s5.content);
   assert.equal(s6.ok, true);
   assert.equal(ShortcutHelper.detectSearchBinding(s6.content), "");
   assert.equal(ShortcutHelper.detectToggleBinding(s6.content), "SUPER + SHIFT + SPACE");
+});
+
+test("presets avoid occupied stock Omarchy bindings like SUPER+K, SUPER+F, SUPER+SLASH, and SUPER+SHIFT+B", () => {
+  const occupiedStock = [
+    "SUPER + K",
+    "SUPER + F",
+    "SUPER + SLASH",
+    "SUPER + SHIFT + B",
+    "SUPER + ALT + SPACE",
+    "SUPER + ALT + 1",
+    "SUPER + ALT + 2",
+    "SUPER + ALT + 3",
+    "ALT + SPACE"
+  ];
+  for (const preset of ShortcutHelper.SEARCH_PRESETS) {
+    assert.ok(ShortcutHelper.sanitizeCombo(preset), `Invalid SEARCH_PRESET: ${preset}`);
+    for (const busy of occupiedStock) {
+      assert.equal(ShortcutHelper.combosEqual(preset, busy), false, `SEARCH_PRESET ${preset} collides with stock Omarchy ${busy}`);
+    }
+  }
+  for (const preset of ShortcutHelper.ISLAND_PRESETS) {
+    assert.ok(ShortcutHelper.sanitizeCombo(preset), `Invalid ISLAND_PRESET: ${preset}`);
+    for (const busy of occupiedStock) {
+      assert.equal(ShortcutHelper.combosEqual(preset, busy), false, `ISLAND_PRESET ${preset} collides with stock Omarchy ${busy}`);
+    }
+  }
+  for (const preset of ShortcutHelper.PRESETS.slice(1)) {
+    assert.ok(ShortcutHelper.sanitizeCombo(preset), `Invalid PRESET: ${preset}`);
+    for (const busy of occupiedStock) {
+      assert.equal(ShortcutHelper.combosEqual(preset, busy), false, `PRESET ${preset} collides with stock Omarchy ${busy}`);
+    }
+  }
+
+  // Also verify directly against live installed stock Omarchy Hyprland Lua files when present.
+  const omarchyPath = process.env.OMARCHY_PATH || "/usr/share/omarchy";
+  const bindingsDir = path.join(omarchyPath, "default/hypr/bindings");
+  if (fs.existsSync(bindingsDir)) {
+    const stockSigs = new Set();
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.name.endsWith(".lua")) {
+          const text = fs.readFileSync(full, "utf8");
+          for (const m of text.matchAll(/o\.(?:bind|bind_toggle)\(\s*"([^"]+)"/g)) {
+            const spec = ShortcutHelper.comboToSpec(m[1]);
+            if (spec) stockSigs.add(spec.sig);
+          }
+        }
+      }
+    };
+    walk(bindingsDir);
+
+    for (const preset of [...ShortcutHelper.SEARCH_PRESETS, ...ShortcutHelper.ISLAND_PRESETS, ...ShortcutHelper.PRESETS.slice(1)]) {
+      const spec = ShortcutHelper.comboToSpec(preset);
+      assert.ok(spec, `Expected valid spec for ${preset}`);
+      assert.equal(stockSigs.has(spec.sig), false, `Preset ${preset} collides with stock Omarchy default/hypr/bindings`);
+    }
+  }
+});
+
+test("parseHyprlandBindsJson and findLiveBindingConflict detect live keysym, keycode, modifier-order, and own-scope bindings", () => {
+  const sampleHyprJson = JSON.stringify([
+    { modmask: 64, key: "K", keycode: 0, description: "Keybindings", dispatcher: "HL.Dispatcher(exec_cmd)", arg: "10", submap: "", mouse: false },
+    { modmask: 64, key: "F", keycode: 0, description: "Full screen", dispatcher: "HL.Dispatcher(fullscreen)", arg: "11", submap: "", mouse: false },
+    { modmask: 65, key: "SPACE", keycode: 0, description: "Toggle top bar", dispatcher: "HL.Dispatcher(exec_cmd)", arg: "12", submap: "", mouse: false },
+    { modmask: 72, key: "", keycode: 10, description: "Switch to group window 1", dispatcher: "HL.Dispatcher(group)", arg: "13", submap: "", mouse: false },
+    { modmask: 8, key: "SPACE", keycode: 0, description: "Toggle dictation", dispatcher: "HL.Dispatcher(exec_cmd)", arg: "14", submap: "", mouse: false },
+    { modmask: 64, key: "X", keycode: 0, description: "", dispatcher: "HL.Dispatcher(exec_cmd)", arg: "my-tool", submap: "", mouse: false },
+    { modmask: 64, key: "P", keycode: 0, description: "Submap-only bind", dispatcher: "exec", arg: "foo", submap: "resize", mouse: false },
+    { modmask: 64, key: "mouse:272", keycode: 0, description: "Move window", dispatcher: "movewindow", arg: "", submap: "", mouse: true }
+  ]);
+
+  // Invalid / empty output fails closed (ok: false).
+  assert.equal(ShortcutHelper.parseHyprlandBindsJson("").ok, false);
+  assert.equal(ShortcutHelper.parseHyprlandBindsJson("{not json").ok, false);
+  assert.equal(ShortcutHelper.parseHyprlandBindsJson("{}").ok, false);
+
+  const parsed = ShortcutHelper.parseHyprlandBindsJson(sampleHyprJson);
+  assert.equal(parsed.ok, true);
+
+  // Stock SUPER + K (Keybindings) and SUPER + F (Full screen) are caught as live conflicts for Search Bar.
+  const kConflict = ShortcutHelper.findLiveBindingConflict(parsed.bindsBySig, "SUPER + K", {
+    currentOwnCombo: "",
+    ownActionNames: ["Search Bar"]
+  });
+  assert.ok(kConflict);
+  assert.equal(kConflict.summary, "Keybindings");
+  assert.equal(kConflict.isExternal, true);
+
+  const fConflict = ShortcutHelper.findLiveBindingConflict(parsed.bindsBySig, "SUPER + F", {
+    currentOwnCombo: "",
+    ownActionNames: ["Search Bar"]
+  });
+  assert.ok(fConflict);
+  assert.equal(fConflict.summary, "Full screen");
+
+  // Keycode binding (`keycode: 10` = "1") is caught for `SUPER + ALT + 1` even in reversed modifier order `ALT + SUPER + 1`.
+  const kcConflict = ShortcutHelper.findLiveBindingConflict(parsed.bindsBySig, "ALT + SUPER + 1", {
+    currentOwnCombo: "",
+    ownActionNames: ["Toggle Island 2"]
+  });
+  assert.ok(kcConflict);
+  assert.equal(kcConflict.summary, "Switch to group window 1");
+
+  // Re-applying own chord (SUPER + SHIFT + SPACE for Toggle Bar) is NOT flagged when Hyprland only has "Toggle top bar".
+  const ownOk = ShortcutHelper.findLiveBindingConflict(parsed.bindsBySig, "SHIFT + SUPER + SPACE", {
+    currentOwnCombo: "SUPER + SHIFT + SPACE",
+    ownActionNames: ["Toggle Bar", "Toggle top bar"]
+  });
+  assert.equal(ownOk, null);
+
+  // Assigning SUPER + SHIFT + SPACE to Search Bar IS flagged as replacing "Toggle top bar".
+  const stealBar = ShortcutHelper.findLiveBindingConflict(parsed.bindsBySig, "SUPER + SHIFT + SPACE", {
+    currentOwnCombo: "",
+    ownActionNames: ["Search Bar"]
+  });
+  assert.ok(stealBar);
+  assert.equal(stealBar.summary, "Toggle top bar");
+
+  // Unnamed dispatcher binding gets a readable fallback description.
+  const unnamed = ShortcutHelper.findLiveBindingConflict(parsed.bindsBySig, "SUPER + X", {
+    currentOwnCombo: "",
+    ownActionNames: ["Search Bar"]
+  });
+  assert.ok(unnamed);
+  assert.equal(unnamed.summary, "exec_cmd my-tool");
+
+  // Unoccupied chord (and submap-only chord SUPER + P) reports no conflict.
+  assert.equal(
+    ShortcutHelper.findLiveBindingConflict(parsed.bindsBySig, "SUPER + SHIFT + SLASH", {
+      currentOwnCombo: "",
+      ownActionNames: ["Search Bar"]
+    }),
+    null
+  );
+  assert.equal(
+    ShortcutHelper.findLiveBindingConflict(parsed.bindsBySig, "SUPER + P", {
+      currentOwnCombo: "",
+      ownActionNames: ["Search Bar"]
+    }),
+    null
+  );
+
+  // Modifier-order-independent deduplication in applySearchToggleBinding.
+  const s1 = ShortcutHelper.applyToggleBinding("", "SUPER + SHIFT + SPACE");
+  const s2 = ShortcutHelper.applySearchToggleBinding(s1.content, "SHIFT + SUPER + SPACE");
+  assert.equal(ShortcutHelper.detectToggleBinding(s2.content), "");
+  assert.equal(ShortcutHelper.detectSearchBinding(s2.content), "SHIFT + SUPER + SPACE");
 });

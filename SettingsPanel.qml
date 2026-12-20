@@ -48,43 +48,34 @@ Item {
   property var activeSlider: null
   property string bindingsLoadState: "idle"
   property string bindingsContent: ""
+  property var liveHyprBinds: ({})
+  property bool liveHyprBindsLoaded: false
+  property var checkingShortcutOp: null
+  property var queuedCheckOp: null
+  property var pendingConfirmOp: null
   property var pendingShortcutOp: null
   property var savingShortcutOp: null
-  readonly property bool applyingShortcut: pendingShortcutOp !== null || savingShortcutOp !== null
+  readonly property bool applyingShortcut: checkingShortcutOp !== null || queuedCheckOp !== null || pendingShortcutOp !== null || savingShortcutOp !== null
   readonly property string effectiveGlobalShortcut: detectedShortcut
     || (defaultShortcutActive ? ShortcutHelper.DEFAULT_SHORTCUT : "")
   readonly property string activeDetectedShortcut: editingAll
     ? detectedShortcut
     : String((detectedIslandShortcuts && detectedIslandShortcuts[selectedIslandId]) || "")
   readonly property var activeShortcutPresets: editingAll ? ShortcutHelper.PRESETS : ShortcutHelper.ISLAND_PRESETS
-  readonly property string shortcutConflictOwner: {
-    const clean = ShortcutHelper.sanitizeCombo(shortcutDraft)
-    if (!clean) return ""
-    if (!editingAll && effectiveGlobalShortcut && clean === effectiveGlobalShortcut) return strings.t("islandAll")
-    if (detectedSearchShortcut && clean === detectedSearchShortcut) return strings.t("section.search")
-    const map = detectedIslandShortcuts || {}
-    for (const id in map) {
-      if (id === selectedIslandId) continue
-      if (map[id] !== clean) continue
-      if (id === "main") return root.cfg.mainName || strings.t("islandMain")
-      const isl = ConfigStore.findIsland(root.cfg, id)
-      return isl ? isl.name : id
-    }
-    return ""
-  }
-  readonly property string searchShortcutConflictOwner: {
-    const clean = ShortcutHelper.sanitizeCombo(searchShortcutDraft)
-    if (!clean) return ""
-    if (effectiveGlobalShortcut && clean === effectiveGlobalShortcut) return strings.t("islandAll")
-    const map = detectedIslandShortcuts || {}
-    for (const id in map) {
-      if (map[id] !== clean) continue
-      if (id === "main") return root.cfg.mainName || strings.t("islandMain")
-      const isl = ConfigStore.findIsland(root.cfg, id)
-      return isl ? isl.name : id
-    }
-    return ""
-  }
+  readonly property var shortcutConflictInfo: root.liveConflictFor(
+    root.selectedIslandId,
+    root.shortcutDraft,
+    root.editingAll ? "" : (root.activeCfg.islandName || strings.t("islandMain")),
+    root.liveHyprBinds
+  )
+  readonly property string shortcutConflictOwner: shortcutConflictInfo ? shortcutConflictInfo.summary : ""
+  readonly property var searchShortcutConflictInfo: root.liveConflictFor(
+    "search",
+    root.searchShortcutDraft,
+    "",
+    root.liveHyprBinds
+  )
+  readonly property string searchShortcutConflictOwner: searchShortcutConflictInfo ? searchShortcutConflictInfo.summary : ""
 
   onSelectedIslandIdChanged: {
     root.recordingShortcut = false
@@ -466,11 +457,10 @@ Item {
         }
       } else if (root.pendingShortcutOp) {
         shortcutOpTimer.stop()
-        const silent = !!root.pendingShortcutOp.silent
+        const failedOp = root.pendingShortcutOp
         root.pendingShortcutOp = null
-        if (!silent) {
-          root.shortcutStatusError = true
-          root.shortcutStatus = strings.t("shortcutReadError")
+        if (!failedOp.silent) {
+          root.setShortcutStatus(failedOp.scope, strings.t("shortcutReadError"), true)
         }
       }
     }
@@ -486,33 +476,35 @@ Item {
         if (op.scope === "search") {
           root.searchShortcutDraft = op.action === "remove" ? "" : op.combo
           if (!op.silent) {
-            root.searchShortcutStatusError = false
-            root.searchShortcutStatus = op.action === "remove"
-              ? strings.t("searchShortcutCleared")
-              : strings.t("shortcutApplied")
+            root.setShortcutStatus(
+              "search",
+              op.action === "remove" ? strings.t("searchShortcutCleared") : strings.t("shortcutApplied"),
+              false
+            )
           }
         } else {
           if (op.scope === root.selectedIslandId) {
             root.shortcutDraft = op.action === "remove" ? "" : op.combo
           }
           if (!op.silent) {
-            root.shortcutStatusError = false
-            root.shortcutStatus = op.action === "remove"
-              ? strings.t("shortcutCleared")
-              : strings.t("shortcutApplied")
+            root.setShortcutStatus(
+              op.scope,
+              op.action === "remove" ? strings.t("shortcutCleared") : strings.t("shortcutApplied"),
+              false
+            )
           }
         }
         Util.execArgv(["hyprctl", "reload"])
+        hyprBindsRefreshTimer.restart()
       }
     }
     onSaveFailed: function(error) {
       shortcutOpTimer.stop()
       if (root.savingShortcutOp) {
-        const silent = !!root.savingShortcutOp.silent
+        const failedOp = root.savingShortcutOp
         root.savingShortcutOp = null
-        if (!silent) {
-          root.shortcutStatusError = true
-          root.shortcutStatus = strings.t("shortcutWriteError")
+        if (!failedOp.silent) {
+          root.setShortcutStatus(failedOp.scope, strings.t("shortcutWriteError"), true)
         }
       }
     }
@@ -527,19 +519,89 @@ Item {
     repeat: false
     onTriggered: {
       if (root.pendingShortcutOp) {
-        const silent = !!root.pendingShortcutOp.silent
+        const failedOp = root.pendingShortcutOp
         root.pendingShortcutOp = null
-        if (!silent) {
-          root.shortcutStatusError = true
-          root.shortcutStatus = strings.t("shortcutReadError")
+        if (!failedOp.silent) {
+          root.setShortcutStatus(failedOp.scope, strings.t("shortcutReadError"), true)
         }
       } else if (root.savingShortcutOp) {
-        const silent = !!root.savingShortcutOp.silent
+        const failedOp = root.savingShortcutOp
         root.savingShortcutOp = null
-        if (!silent) {
-          root.shortcutStatusError = true
-          root.shortcutStatus = strings.t("shortcutWriteError")
+        if (!failedOp.silent) {
+          root.setShortcutStatus(failedOp.scope, strings.t("shortcutWriteError"), true)
         }
+      }
+    }
+  }
+
+  Timer {
+    id: hyprBindsRefreshTimer
+    interval: 350
+    repeat: false
+    onTriggered: root.refreshLiveHyprBinds(null)
+  }
+
+  Timer {
+    id: hyprBindsFinalizeFallback
+    interval: 200
+    repeat: false
+    onTriggered: hyprBindsProc.maybeFinalize(true)
+  }
+
+  Process {
+    id: hyprBindsProc
+    property string collected: ""
+    property int exitCode: -1
+    property bool streamDone: false
+    property bool exitedDone: false
+    command: ["hyprctl", "binds", "-j"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        hyprBindsProc.collected = String(text || "")
+        hyprBindsProc.streamDone = true
+        hyprBindsProc.maybeFinalize(false)
+      }
+    }
+    onExited: function(code) {
+      hyprBindsProc.exitCode = code
+      hyprBindsProc.exitedDone = true
+      hyprBindsProc.maybeFinalize(false)
+      if (!hyprBindsProc.streamDone) {
+        hyprBindsFinalizeFallback.restart()
+      }
+    }
+    function maybeFinalize(force) {
+      if (!exitedDone) return
+      if (!force && !streamDone && exitCode === 0) return
+      hyprBindsFinalizeFallback.stop()
+      const op = root.checkingShortcutOp
+      root.checkingShortcutOp = null
+      const parsed = exitCode === 0
+        ? ShortcutHelper.parseHyprlandBindsJson(collected)
+        : { ok: false, bindsBySig: ({}) }
+      if (parsed.ok) {
+        root.liveHyprBinds = parsed.bindsBySig
+        root.liveHyprBindsLoaded = true
+      }
+      if (op) {
+        if (!parsed.ok) {
+          if (!op.silent) root.setShortcutStatus(op.scope, strings.t("shortcutProbeError"), true)
+        } else {
+          const conflict = root.liveConflictFor(op.scope, op.combo, op.label, parsed.bindsBySig)
+          if (conflict && !op.confirmedReplace) {
+            root.pendingConfirmOp = { op: op, conflict: conflict }
+            shortcutConfirmDialog.selectedIndex = 0
+            Qt.callLater(function() { if (root.opened && root.pendingConfirmOp) keyScope.forceActiveFocus() })
+          } else {
+            root.startWriteShortcutOp(op)
+          }
+        }
+      }
+      if (root.queuedCheckOp) {
+        const nextOp = root.queuedCheckOp
+        root.queuedCheckOp = null
+        Qt.callLater(function() { root.refreshLiveHyprBinds(nextOp) })
       }
     }
   }
@@ -818,6 +880,124 @@ Item {
     return true
   }
 
+  function setShortcutStatus(scope, msg, isError) {
+    if (scope === "search") {
+      root.searchShortcutStatusError = !!isError
+      root.searchShortcutStatus = String(msg || "")
+    } else {
+      root.shortcutStatusError = !!isError
+      root.shortcutStatus = String(msg || "")
+    }
+  }
+
+  function pluginOwnersBySigExcluding(excludeScope) {
+    const owners = ({})
+    if (excludeScope !== "all" && root.effectiveGlobalShortcut) {
+      const gSpec = ShortcutHelper.comboToSpec(root.effectiveGlobalShortcut)
+      if (gSpec) owners[gSpec.sig] = strings.t("shortcutTargetGlobal")
+    }
+    if (excludeScope !== "search" && root.detectedSearchShortcut) {
+      const sSpec = ShortcutHelper.comboToSpec(root.detectedSearchShortcut)
+      if (sSpec) owners[sSpec.sig] = strings.t("section.search")
+    }
+    const map = root.detectedIslandShortcuts || ({})
+    for (const id in map) {
+      if (id === excludeScope) continue
+      const iSpec = ShortcutHelper.comboToSpec(map[id])
+      if (!iSpec) continue
+      const name = id === "main"
+        ? (root.cfg.mainName || strings.t("islandMain"))
+        : (function() {
+            const isl = ConfigStore.findIsland(root.cfg, id)
+            return isl ? isl.name : id
+          })()
+      owners[iSpec.sig] = strings.t("shortcutTargetIsland").arg(name)
+    }
+    return owners
+  }
+
+  function currentOwnComboForScope(scope) {
+    if (scope === "all") return root.effectiveGlobalShortcut
+    if (scope === "search") return root.detectedSearchShortcut
+    return String((root.detectedIslandShortcuts && root.detectedIslandShortcuts[scope]) || "")
+  }
+
+  function ownActionNamesForScope(scope, label) {
+    if (scope === "all") return ["Toggle Bar", "Toggle top bar"]
+    if (scope === "search") return ["Search Bar"]
+    const names = ["Toggle Bar Island"]
+    if (label) names.push("Toggle " + label)
+    return names
+  }
+
+  function targetActionLabelForScope(scope, label) {
+    if (scope === "all") return strings.t("shortcutTargetGlobal")
+    if (scope === "search") return strings.t("section.search")
+    return label ? strings.t("shortcutTargetIsland").arg(label) : strings.t("shortcutTargetIslandFallback")
+  }
+
+  function liveConflictFor(scope, rawCombo, label, bindsMap) {
+    return ShortcutHelper.findLiveBindingConflict(bindsMap || root.liveHyprBinds, rawCombo, {
+      currentOwnCombo: root.currentOwnComboForScope(scope),
+      ownActionNames: root.ownActionNamesForScope(scope, label),
+      pluginOwnersBySig: root.pluginOwnersBySigExcluding(scope)
+    })
+  }
+
+  function refreshLiveHyprBinds(checkOp) {
+    if (checkOp) {
+      if (hyprBindsProc.running) {
+        root.queuedCheckOp = checkOp
+        return
+      }
+      root.checkingShortcutOp = checkOp
+    } else if (hyprBindsProc.running) {
+      return
+    }
+    hyprBindsProc.collected = ""
+    hyprBindsProc.exitCode = -1
+    hyprBindsProc.streamDone = false
+    hyprBindsProc.exitedDone = false
+    hyprBindsProc.running = true
+  }
+
+  function startWriteShortcutOp(op) {
+    if (!op) return
+    root.pendingShortcutOp = op
+    root.bindingsLoadState = "loading"
+    shortcutOpTimer.restart()
+    bindingsFile.reload()
+  }
+
+  function cancelShortcutConfirm() {
+    const pending = root.pendingConfirmOp
+    root.pendingConfirmOp = null
+    if (pending && pending.op && pending.conflict) {
+      root.setShortcutStatus(
+        pending.op.scope,
+        strings.t("shortcutPreserved").arg(pending.conflict.combo).arg(pending.conflict.summary),
+        false
+      )
+    }
+    Qt.callLater(function() { if (root.opened) keyScope.forceActiveFocus() })
+  }
+
+  function confirmShortcutReplace() {
+    const pending = root.pendingConfirmOp
+    root.pendingConfirmOp = null
+    Qt.callLater(function() { if (root.opened) keyScope.forceActiveFocus() })
+    if (!pending || !pending.op) return
+    const confirmedOp = {
+      scope: pending.op.scope,
+      action: pending.op.action,
+      combo: pending.op.combo,
+      label: pending.op.label,
+      silent: pending.op.silent,
+      confirmedReplace: true
+    }
+    root.startWriteShortcutOp(confirmedOp)
+  }
+
   function commitShortcutOp(existingText, op) {
     if (!op) return
     let res = null
@@ -877,6 +1057,7 @@ Item {
         }
       }
       Util.execArgv(["hyprctl", "reload"])
+      hyprBindsRefreshTimer.restart()
       return
     }
     root.savingShortcutOp = op
@@ -885,83 +1066,67 @@ Item {
   }
 
   function applySearchShortcut(rawCombo) {
-    if (root.applyingShortcut) return
+    if (root.applyingShortcut || root.pendingConfirmOp) return
     const clean = ShortcutHelper.sanitizeCombo(rawCombo)
     if (!clean) {
-      root.searchShortcutStatusError = true
-      root.searchShortcutStatus = strings.t("shortcutInvalid")
+      root.setShortcutStatus("search", strings.t("shortcutInvalid"), true)
       return
     }
-    root.searchShortcutStatusError = false
-    root.searchShortcutStatus = ""
-    root.pendingShortcutOp = {
+    root.setShortcutStatus("search", "", false)
+    root.refreshLiveHyprBinds({
       scope: "search",
       action: "set",
       combo: clean,
       label: "",
-      silent: false
-    }
-    root.bindingsLoadState = "loading"
-    shortcutOpTimer.restart()
-    bindingsFile.reload()
+      silent: false,
+      confirmedReplace: false
+    })
   }
 
   function clearSearchShortcut() {
-    if (root.applyingShortcut) return
-    root.searchShortcutStatusError = false
-    root.searchShortcutStatus = ""
-    root.pendingShortcutOp = {
+    if (root.applyingShortcut || root.pendingConfirmOp) return
+    root.setShortcutStatus("search", "", false)
+    root.startWriteShortcutOp({
       scope: "search",
       action: "remove",
       combo: "",
       label: "",
       silent: false
-    }
-    root.bindingsLoadState = "loading"
-    shortcutOpTimer.restart()
-    bindingsFile.reload()
+    })
   }
 
   function applyShortcut(rawCombo) {
-    if (root.applyingShortcut) return
+    if (root.applyingShortcut || root.pendingConfirmOp) return
     const clean = ShortcutHelper.sanitizeCombo(rawCombo)
     if (!clean) {
-      root.shortcutStatusError = true
-      root.shortcutStatus = strings.t("shortcutInvalid")
+      root.setShortcutStatus(root.selectedIslandId, strings.t("shortcutInvalid"), true)
       return
     }
-    root.shortcutStatusError = false
-    root.shortcutStatus = ""
-    root.pendingShortcutOp = {
+    root.setShortcutStatus(root.selectedIslandId, "", false)
+    root.refreshLiveHyprBinds({
       scope: root.selectedIslandId,
       action: "set",
       combo: clean,
       label: root.editingAll ? "" : (root.activeCfg.islandName || strings.t("islandMain")),
-      silent: false
-    }
-    root.bindingsLoadState = "loading"
-    shortcutOpTimer.restart()
-    bindingsFile.reload()
+      silent: false,
+      confirmedReplace: false
+    })
   }
 
   function clearIslandShortcut(islandId, silent) {
-    if (root.applyingShortcut) return
+    if (root.applyingShortcut || root.pendingConfirmOp) return
     const targetId = String(islandId || root.selectedIslandId)
     if (!targetId || targetId === "all") return
     if (!silent) {
-      root.shortcutStatusError = false
-      root.shortcutStatus = ""
+      root.setShortcutStatus(targetId, "", false)
     }
-    root.pendingShortcutOp = {
+    root.startWriteShortcutOp({
       scope: targetId,
       action: "remove",
       combo: "",
       label: "",
       silent: !!silent
-    }
-    root.bindingsLoadState = "loading"
-    shortcutOpTimer.restart()
-    bindingsFile.reload()
+    })
   }
 
   Process {
@@ -1102,9 +1267,13 @@ Item {
     configFile.reload()
     shellConfigFile.reload()
     bindingsFile.reload()
+    root.refreshLiveHyprBinds(null)
     root.activeSlider = null
+    root.pendingConfirmOp = null
     root.shortcutStatus = ""
     root.shortcutStatusError = false
+    root.searchShortcutStatus = ""
+    root.searchShortcutStatusError = false
     root.imagePickerError = ""
     root.opened = true
     Qt.callLater(function() {
@@ -1163,8 +1332,14 @@ Item {
     if (imagePickerProc.running) imagePickerProc.running = false
     imagePickerFinalizeFallback.stop()
     root.activeSlider = null
+    root.pendingConfirmOp = null
+    root.checkingShortcutOp = null
+    root.queuedCheckOp = null
     root.pendingShortcutOp = null
     root.shortcutStatus = ""
+    root.searchShortcutStatus = ""
+    hyprBindsRefreshTimer.stop()
+    hyprBindsFinalizeFallback.stop()
   }
 
   function dismiss() {
@@ -1610,10 +1785,13 @@ Item {
     shownLayer: WlrLayer.Overlay
     shownKeyboardFocus: WlrKeyboardFocus.Exclusive
 
-    // Transparent scrim click dismisses the settings card.
+    // Transparent scrim click dismisses the settings card (or cancels an open confirm dialog).
     MouseArea {
       anchors.fill: parent
-      onClicked: root.dismiss()
+      onClicked: {
+        if (root.pendingConfirmOp) root.cancelShortcutConfirm()
+        else root.dismiss()
+      }
     }
 
     Item {
@@ -1621,6 +1799,10 @@ Item {
       anchors.fill: parent
       focus: root.opened
       Keys.onPressed: function(event) {
+        if (shortcutConfirmDialog.opened) {
+          if (shortcutConfirmDialog.handleKey(event)) event.accepted = true
+          return
+        }
         if (root.recordingShortcut || root.recordingSearchShortcut) {
           root.captureShortcutEvent(event)
           return
@@ -3873,6 +4055,18 @@ Item {
                 onValueEdited: function(v) { root.patchConfig({ desktopAppsIconSizePercent: v }) }
               }
 
+              SliderRow {
+                label: strings.t("desktopAppsTilePadding")
+                valueText: Commons.I18n.formatNumber(root.cfg.desktopAppsTilePaddingPercent, 2) + "%"
+                value: root.cfg.desktopAppsTilePaddingPercent
+                minimum: 0.0
+                maximum: 150.0
+                hardMinimum: 0.0
+                hardMaximum: 300.0
+                step: 1.0
+                onValueEdited: function(v) { root.patchConfig({ desktopAppsTilePaddingPercent: v }) }
+              }
+
               ColumnLayout {
                 Layout.fillWidth: true
                 spacing: Style.space(6)
@@ -4058,6 +4252,30 @@ Item {
             onCanceled: dragging = false
           }
         }
+      }
+
+      // Explicit confirmation before replacing any live Hyprland keybinding.
+      ConfirmDialog {
+        id: shortcutConfirmDialog
+        anchors.fill: parent
+        z: 100
+        opened: root.pendingConfirmOp !== null
+        selectedIndex: 0
+        background: Commons.Color.popups.background
+        foreground: Commons.Color.popups.text
+        scrim: Util.alpha(Commons.Color.menu.scrim, 0.55)
+        selectedBackground: Util.alpha(Commons.Color.popups.text, 0.10)
+        selectedText: Commons.Color.accent
+        cancelText: strings.t("shortcutConfirmKeep")
+        confirmText: strings.t("shortcutConfirmReplace")
+        message: root.pendingConfirmOp && root.pendingConfirmOp.conflict && root.pendingConfirmOp.op
+          ? strings.t("shortcutConfirmReplaceMessage")
+              .arg(root.pendingConfirmOp.conflict.combo)
+              .arg(root.pendingConfirmOp.conflict.summary)
+              .arg(root.targetActionLabelForScope(root.pendingConfirmOp.op.scope, root.pendingConfirmOp.op.label))
+          : ""
+        onCanceled: root.cancelShortcutConfirm()
+        onConfirmed: root.confirmShortcutReplace()
       }
     }
   }
