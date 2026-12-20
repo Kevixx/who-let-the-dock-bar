@@ -8,11 +8,14 @@ import qs.Commons as Commons
 import qs.Ui
 import "../lib/AppSearch.js" as AppSearch
 import "../lib/DockLogic.js" as DockLogic
+import "../lib/OmarchySettingsSearch.js" as OmarchySettings
 import "../lib/SearchEngine.js" as SearchEngine
 
 // Alfred / Ulauncher-style multifunctional search overlay for Nav Bar:
 //   - Fuzzy app search & instant launch
+//   - Omarchy menu & settings search (parsed dynamically from omarchy-menu.jsonc)
 //   - Live safe math calculator (Enter copies result to clipboard)
+//   - Default-terminal command execution (`> cmd` / `$ cmd` or Alt+Enter)
 //   - Direct URL launch & default-browser web search using the browser's own
 //     configured default search engine
 Item {
@@ -34,6 +37,25 @@ Item {
   property var configuredHiddenEntryIds: ({})
   property string copiedFeedback: ""
 
+  // Live Omarchy menu & settings index (watched directly from Omarchy's JSONC files).
+  readonly property string homeDir: Quickshell.env("HOME") || ""
+  readonly property string defaultMenuPath: root.omarchyPath + "/default/omarchy/omarchy-menu.jsonc"
+  readonly property string userMenuPath: root.homeDir ? (root.homeDir + "/.config/omarchy/extensions/omarchy-menu.jsonc") : ""
+  readonly property string omarchyLanguage: Commons.I18n.language || "en"
+  property var defaultMenuItems: []
+  property var userMenuItems: []
+  property var menuCatalog: ({})
+  property var settingsIndex: []
+
+  onOmarchyLanguageChanged: {
+    if (root.omarchyLanguage === "en") {
+      root.menuCatalog = ({})
+      root.rebuildSettingsIndex()
+    } else {
+      menuCatalogFile.reload()
+    }
+  }
+
   readonly property int maxVisibleRows: 7
   readonly property int rowHeight: Math.max(Style.space(48), Math.round(Style.space(52)))
   readonly property int inputHeight: Math.max(Style.space(52), Math.round(Style.space(56)))
@@ -51,9 +73,13 @@ Item {
     if (!leadItem) return "󰍉"
     if (leadItem.kind === "terminal") return "󰆍"
     if (leadItem.kind === "math") return "󰪚"
+    if (leadItem.kind === "setting") return leadItem.icon || ""
     if (leadItem.kind === "url" || leadItem.kind === "web") return "󰖟"
     return "󰍉"
   }
+  readonly property string leadGlyphFont: (leadItem && leadItem.kind === "setting" && leadItem.iconFont)
+    ? leadItem.iconFont
+    : Style.font.family
 
   Commons.Translations {
     id: strings
@@ -148,6 +174,42 @@ Item {
     ])
   }
 
+  function rebuildSettingsIndex() {
+    const extraEntries = [{
+      id: "nav-bar.settings",
+      icon: "󰒓",
+      label: strings.t("settingsTooltip"),
+      parentPath: strings.t("title"),
+      description: strings.t("subtitle"),
+      aliases: ["nav bar", "navbar", "bar settings", "dock bar", "my nav bar"],
+      customAction: "nav-bar-settings"
+    }]
+    root.settingsIndex = OmarchySettings.buildSettingsIndex(
+      root.defaultMenuItems,
+      root.userMenuItems,
+      root.menuCatalog,
+      extraEntries
+    )
+    if (root.opened) root.rebuild()
+  }
+
+  function openOmarchySetting(item) {
+    if (!item) return
+    if (item.customAction === "nav-bar-settings") {
+      if (root.bar && typeof root.bar.openSettings === "function") {
+        root.bar.openSettings("")
+      } else {
+        Util.execArgv(["omarchy-shell", "shell", "toggle", "io.github.kevixx.who-let-the-dock-bar"])
+      }
+      return
+    }
+    const route = String(item.route || "").trim()
+    if (!route) return
+    Qt.callLater(function() {
+      Util.execArgv(["omarchy-menu", "summon", route])
+    })
+  }
+
   function copyMathResult(rawText, formatted) {
     const val = String(rawText || "")
     if (!val) return
@@ -170,9 +232,13 @@ Item {
         score: ranked[i].score
       })
     }
+    const settingsMatches = OmarchySettings.searchSettings(root.settingsIndex, root.queryText, { limit: 6 })
     root.results = SearchEngine.buildResults(root.queryText, mappedApps, {
       browserSearch: browserProbe.browserSearch,
-      maxApps: 6
+      settingsMatches: settingsMatches,
+      maxApps: 6,
+      maxSettings: 5,
+      maxCombined: 7
     })
     root.selectedIndex = root.results.length > 0 ? Math.max(0, Math.min(root.selectedIndex, root.results.length - 1)) : 0
     if (resultsList.count > 0) resultsList.positionViewAtIndex(root.selectedIndex, ListView.Contain)
@@ -203,6 +269,11 @@ Item {
     if (item.kind === "app") {
       root.close()
       root.launchApp(item.entry)
+      return
+    }
+    if (item.kind === "setting") {
+      root.close()
+      root.openOmarchySetting(item)
       return
     }
     if (item.kind === "terminal") {
@@ -245,6 +316,8 @@ Item {
     root.copiedFeedback = ""
     root.queryText = ""
     root.selectedIndex = 0
+    if (root.defaultMenuItems.length === 0) defaultMenuFile.reload()
+    if (root.settingsIndex.length === 0) root.rebuildSettingsIndex()
     browserProbe.refresh()
     const dock = root.primaryDock
     if (dock && typeof dock.refreshIcons === "function") dock.refreshIcons()
@@ -283,6 +356,51 @@ Item {
     onLoaded: root.loadConfiguredHides(text())
     onFileChanged: reload()
     onLoadFailed: root.loadConfiguredHides("")
+  }
+
+  FileView {
+    id: defaultMenuFile
+    path: root.defaultMenuPath
+    watchChanges: true
+    printErrors: false
+    onLoaded: {
+      root.defaultMenuItems = OmarchySettings.keepMenuRows(root.defaultMenuItems, text(), true)
+      root.rebuildSettingsIndex()
+    }
+    onFileChanged: reload()
+    onLoadFailed: root.rebuildSettingsIndex()
+  }
+
+  FileView {
+    id: userMenuFile
+    path: root.userMenuPath
+    watchChanges: true
+    printErrors: false
+    onLoaded: {
+      root.userMenuItems = OmarchySettings.keepMenuRows(root.userMenuItems, text(), false)
+      root.rebuildSettingsIndex()
+    }
+    onFileChanged: reload()
+    onLoadFailed: {
+      root.userMenuItems = []
+      root.rebuildSettingsIndex()
+    }
+  }
+
+  FileView {
+    id: menuCatalogFile
+    path: root.omarchyLanguage !== "en" ? (root.omarchyPath + "/default/i18n/" + root.omarchyLanguage + "/menu.json") : ""
+    watchChanges: true
+    printErrors: false
+    onLoaded: {
+      root.menuCatalog = OmarchySettings.parseCatalog(text())
+      root.rebuildSettingsIndex()
+    }
+    onFileChanged: reload()
+    onLoadFailed: {
+      root.menuCatalog = ({})
+      root.rebuildSettingsIndex()
+    }
   }
 
   Connections {
@@ -361,10 +479,10 @@ Item {
             Text {
               text: root.leadGlyph
               textFormat: Text.PlainText
-              color: root.leadItem && (root.leadItem.kind === "math" || root.leadItem.kind === "terminal")
+              color: root.leadItem && (root.leadItem.kind === "math" || root.leadItem.kind === "terminal" || root.leadItem.kind === "setting")
                 ? Commons.Color.accent
                 : Util.alpha(Commons.Color.popups.text, 0.72)
-              font.family: Style.font.family
+              font.family: root.leadGlyphFont
               font.pixelSize: Style.font.heading
               Layout.alignment: Qt.AlignVCenter
             }
@@ -508,6 +626,7 @@ Item {
             readonly property bool isSelected: index === root.selectedIndex
             readonly property bool isMath: modelData.kind === "math"
             readonly property bool isTerminal: modelData.kind === "terminal"
+            readonly property bool isSetting: modelData.kind === "setting"
             readonly property bool isApp: modelData.kind === "app"
             readonly property bool isUrl: modelData.kind === "url"
             readonly property bool isWeb: modelData.kind === "web"
@@ -558,14 +677,26 @@ Item {
                     radius: Style.space(7)
                     color: (rowItem.isMath || rowItem.isTerminal)
                       ? Util.alpha(Commons.Color.accent, 0.22)
-                      : Util.alpha(Commons.Color.popups.text, 0.10)
+                      : (rowItem.isSetting && rowItem.isSelected
+                        ? Util.alpha(Commons.Color.accent, 0.18)
+                        : Util.alpha(Commons.Color.popups.text, 0.10))
 
                     Text {
                       anchors.centerIn: parent
-                      text: rowItem.isMath ? "󰪚" : (rowItem.isTerminal ? "󰆍" : (rowItem.isUrl ? "󰖟" : "󰍉"))
+                      text: rowItem.isMath
+                        ? "󰪚"
+                        : (rowItem.isTerminal
+                          ? "󰆍"
+                          : (rowItem.isSetting
+                            ? (rowItem.modelData.icon || "")
+                            : (rowItem.isUrl ? "󰖟" : "󰍉")))
                       textFormat: Text.PlainText
-                      color: (rowItem.isMath || rowItem.isTerminal) ? Commons.Color.accent : Commons.Color.popups.text
-                      font.family: Style.font.family
+                      color: (rowItem.isMath || rowItem.isTerminal || (rowItem.isSetting && rowItem.isSelected))
+                        ? Commons.Color.accent
+                        : Commons.Color.popups.text
+                      font.family: (rowItem.isSetting && rowItem.modelData.iconFont)
+                        ? rowItem.modelData.iconFont
+                        : Style.font.family
                       font.pixelSize: Style.font.body + Style.space(2)
                     }
                   }
@@ -607,7 +738,9 @@ Item {
                         : strings.t("searchTerminalOpenSubtitle"))
                       : (rowItem.isWeb
                         ? strings.t("searchUsesBrowserEngineShort").arg(browserProbe.summaryLabel)
-                        : String(rowItem.modelData.subtitle || ""))
+                        : (rowItem.isSetting
+                          ? (String(rowItem.modelData.subtitle || "") || strings.t("searchOmarchyMenuSubtitle"))
+                          : String(rowItem.modelData.subtitle || "")))
                     visible: subText.length > 0
                     text: subText
                     textFormat: Text.PlainText
@@ -636,9 +769,11 @@ Item {
                       ? (rowItem.isSelected ? strings.t("searchBadgeCopy") : strings.t("searchBadgeMath"))
                       : (rowItem.isTerminal
                         ? (rowItem.isSelected ? strings.t("searchBadgeRun") : strings.t("searchBadgeTerminal"))
-                        : (rowItem.isApp
-                          ? strings.t("searchBadgeApp")
-                          : (rowItem.isUrl ? strings.t("searchBadgeUrl") : strings.t("searchBadgeWeb"))))
+                        : (rowItem.isSetting
+                          ? (rowItem.modelData.opensMenu ? strings.t("searchBadgeMenu") : strings.t("searchBadgeSetting"))
+                          : (rowItem.isApp
+                            ? strings.t("searchBadgeApp")
+                            : (rowItem.isUrl ? strings.t("searchBadgeUrl") : strings.t("searchBadgeWeb")))))
                     textFormat: Text.PlainText
                     color: rowItem.isSelected ? Commons.Color.accent : Util.alpha(Commons.Color.popups.text, 0.65)
                     font.family: Style.font.family

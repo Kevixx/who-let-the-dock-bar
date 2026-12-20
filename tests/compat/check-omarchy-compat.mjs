@@ -215,6 +215,7 @@ test("Omarchy runtime contract: required qs.Commons, qs.Ui components & CLI help
     "omarchy-dock",
     "omarchy-toggle-bar",
     "omarchy-bar",
+    "omarchy-menu",
     "omarchy-plugin-validate",
     "omarchy-file-select",
     "omarchy-launch-browser",
@@ -227,6 +228,12 @@ test("Omarchy runtime contract: required qs.Commons, qs.Ui components & CLI help
       `Omarchy CLI helper missing after update: bin/${cli}`
     );
   }
+
+  assert.equal(
+    fs.existsSync(path.join(OMARCHY_PATH, "default", "omarchy", "omarchy-menu.jsonc")),
+    true,
+    "Omarchy default menu JSONC missing after update: default/omarchy/omarchy-menu.jsonc"
+  );
 });
 
 test("Internal contract: every root.bar member used by DockStrip and BarSearchPill is exposed on barContext", () => {
