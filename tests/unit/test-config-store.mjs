@@ -1404,3 +1404,49 @@ test("search bar config defaults, normalization, island assignment & deletion fa
   cfg = ConfigStore.deleteIsland(cfg, "island-2");
   assert.equal(cfg.searchIslandId, "main");
 });
+
+test("wallpaper app screen config defaults, normalization, clamping, and order sanitization", () => {
+  const def = ConfigStore.defaults();
+  assert.equal(def.desktopAppsEnabled, false);
+  assert.equal(def.desktopAppsScrollDirection, "horizontal");
+  assert.equal(def.desktopAppsTileStyle, "clean");
+  assert.equal(def.desktopAppsColumns, 6);
+  assert.equal(def.desktopAppsRows, 4);
+  assert.equal(def.desktopAppsIconSizePercent, 5.2);
+  assert.deepEqual(def.desktopAppsDisplays, [ConfigStore.PRIMARY_DISPLAY_TOKEN]);
+  assert.deepEqual(def.desktopAppsOrder, []);
+
+  const norm = ConfigStore.normalize({
+    desktopAppsEnabled: true,
+    desktopAppsScrollDirection: "vertical",
+    desktopAppsTileStyle: "iconOnly",
+    desktopAppsColumns: 99,
+    desktopAppsRows: 1,
+    desktopAppsIconSizePercent: 25,
+    desktopAppsMarginTopPercent: -5,
+    desktopAppsMarginBottomPercent: 60,
+    desktopAppsMarginLeftPercent: 8.256,
+    desktopAppsMarginRightPercent: 3.5,
+    desktopAppsDisplays: ["eDP-2", "IPAD-1"],
+    desktopAppsOrder: ["Brave.desktop", "kitty", "brave", "bad\nname", ""]
+  });
+  assert.equal(norm.desktopAppsEnabled, true);
+  assert.equal(norm.desktopAppsScrollDirection, "vertical");
+  assert.equal(norm.desktopAppsTileStyle, "iconOnly");
+  assert.equal(norm.desktopAppsColumns, 16);
+  assert.equal(norm.desktopAppsRows, 2);
+  assert.equal(norm.desktopAppsIconSizePercent, 14);
+  assert.equal(norm.desktopAppsMarginTopPercent, 0);
+  assert.equal(norm.desktopAppsMarginBottomPercent, 40);
+  assert.equal(norm.desktopAppsMarginLeftPercent, 8.26);
+  assert.equal(norm.desktopAppsMarginRightPercent, 3.5);
+  assert.deepEqual(norm.desktopAppsDisplays, ["eDP-2", "IPAD-1"]);
+  assert.deepEqual(norm.desktopAppsOrder, ["brave", "kitty", "badname"]);
+
+  const fallback = ConfigStore.normalize({
+    desktopAppsScrollDirection: "diagonal",
+    desktopAppsTileStyle: "neon"
+  });
+  assert.equal(fallback.desktopAppsScrollDirection, "horizontal");
+  assert.equal(fallback.desktopAppsTileStyle, "clean");
+});

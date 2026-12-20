@@ -1,15 +1,26 @@
-# My Nav Bar
-A deeply customizable floating status bar for **Omarchy 4.5 / 4.6+** with split **Bar Islands**, resolution-relative percentage geometry (`0.00` precision), custom icon/text & background colors, local background images with image-only opacity, 5 border styles, directional show & hide slide animations, an optional merged app dock, and built-in toggle shortcut setup — all running natively inside `omarchy-shell` (no second Quickshell process).
+# Omarchy Studio Bar
+
+A complete desktop bar, launcher, and home-screen customization studio for **Omarchy 4.5 / 4.6+**: split multi-display **Bar Islands**, resolution-relative percentage geometry (`0.00` precision), custom icon/text typography & colors, clipped local background images with 6 fit modes, 5 border styles, optional **Merged App Dock**, a multifunctional **Search Launcher** (apps, Omarchy settings, live math, terminal commands & default-browser web search), and a phone-style **Wallpaper App Screen** — all running natively inside `omarchy-shell` (no second Quickshell process).
 
 - **Plugin ID:** `io.github.kevixx.who-let-the-dock-bar`
 - **Repository:** <https://github.com/kevixx/who-let-the-dock-bar>
 
 ## Features
 
-- **Bar Islands / Split Bar:** Click **+ New Island** in Settings to spawn independent floating bar groups anywhere on screen — drag any widget directly between islands on screen (or toggle widgets and the merged App Dock per island in Settings). Every island can live on its own screen edge (`Top`, `Bottom`, `Left`, or `Right`, mixing horizontal and vertical bars on the same monitor), free-drag to custom offsets with magnetic edge/center snaps, inherit global styles or define sparse per-island overrides (colors, background images, borders, corners, height, animations) with **Reset Style** / **Copy Main**, and use either synced visibility or an independent visibility mode (`Always`, `Shortcut`, `Hover`, or `Timed`).
+- **Bar Islands / Split Bar & Multi-Display Targeting:** Click **+ New Island** in Settings to spawn independent floating bar groups anywhere on screen — drag any widget directly between islands on screen (or toggle widgets, the merged App Dock, and the Search button per island in Settings). Every island can live on its own screen edge (`Top`, `Bottom`, `Left`, or `Right`, mixing horizontal and vertical bars on the same monitor), target **All Displays**, **Main Display**, or specific monitors, free-drag to custom offsets with magnetic edge/center snaps, inherit global styles or define sparse per-island overrides with **Reset Style** / **Copy Style From**, and use synced or per-island visibility (`Always`, `Shortcut`, `Hover`, or `Timed`) with dedicated per-island shortcuts.
+- **Multifunctional Search Launcher (Alfred / Ulauncher Style):** Optional compact search icon (`󰍉`) placed on Main or any Island (plus an optional Hyprland shortcut and IPC `omarchy-shell io.github.kevixx.who-let-the-dock-bar search`) that opens an all-in-one overlay:
+  - **Apps:** Fuzzy desktop application search and instant launch.
+  - **Omarchy Settings & Menus:** Dynamically reads Omarchy's live `omarchy-menu.jsonc`, user extensions, and active language catalog — jump straight to any submenu or run safe settings directly via `omarchy-menu summon`.
+  - **Quick Math Calculator:** Live expression evaluation (`25 * 48`, `15% of 240`, `sqrt(144) + 3`, `pi`, percentages) with one-keystroke clipboard copy.
+  - **Default-Browser Web Search & Direct URLs:** Automatically uses your default browser's own configured search engine (Chromium/Brave/Chrome/Edge OpenSearch profile or Firefox/Zen native `--search`) and opens direct domains/URLs.
+  - **Default Terminal Execution:** Prefix with `> cmd` or `$ cmd` (or press `Alt+Enter` on any query) to open your default terminal and run the command directly.
+- **Phone-Style Wallpaper App Screen:** Optional toggle in Settings renders all downloaded apps directly on your desktop wallpaper (`WlrLayer.Bottom`, cleanly behind all open windows and never stealing focus):
+  - **Drag-to-Reorder Compact Grid:** Drag any app icon to reorder it smoothly (including dragging to screen edges to turn pages or auto-scroll); custom order persists automatically and new installs append alphabetically.
+  - **Side (Pages) or Down (Scroll):** Choose horizontal phone-style pages (wheel/swipe/page dots/chevrons) or smooth vertical scrolling.
+  - **3 Icon Tile Styles & Full Layout Controls:** Pick **Clean**, **Glassy**, or **Icon Only**, choose displays (`All Displays`, `Main Display`, or specific monitors), and tune **Columns**, **Rows**, **Icon Size (%)**, and independent **Top / Bottom / Left / Right** screen margins.
 - **Merged Bar + App Dock (all in one plugin):** Pinned and running apps plus Omarchy's Apps grid button are built directly into the bar (no separate dock plugin needed), synced with Omarchy's native `dock.pinned` list (`omarchy dock pin` / `unpin`) and right-click app menus (New Window, Keep/Remove from Dock, Reorder, Quit). Toggling **Merge App Dock into Bar** in the Settings panel automatically hides Omarchy's standalone floating dock when merged and restores it when unmerged.
-- **Floating Pill Styling, Colors, Images & Borders:** Adapt smoothly to your active Omarchy theme (`none` transparent, `glassy`, or `opaque`), or customize icon/text colors, bar background colors, clipped local background images (with independent image-only opacity), and `Solid`, `Dashed`, `Dotted`, `Double`, or `Glow` borders across any combination of the 4 corners.
-- **Live Visual Customization Panel:** Adjust settings with immediate live preview (no restart needed) — every numeric control supports two-decimal (`0.00`) precision, and clicking any value badge lets you type an exact value directly:
+- **Floating Pill Styling, Typography, Colors, Images & Borders:** Follows Omarchy's native Bar Background setting (`none` transparent, `glassy`, or `opaque`), and lets you customize icon/text colors, **Text Weight** & **Text Shadow**, bar background colors, clipped local background images (with independent image-only opacity), and `Solid`, `Dashed`, `Dotted`, `Double`, or `Glow` borders across any combination of the 4 corners.
+- **Live Visual Customization Panel (with Side Scrollbar):** Adjust settings with immediate live preview (no restart needed) — every numeric control supports two-decimal (`0.00`) precision, and clicking any value badge lets you type an exact value directly:
   - **Height** (`1.50–15.00%` slider, `0.00–40.00%` typed, scaling proportionally to each monitor's size)
   - **Length Mode** (`Auto Fit` or `Custom %` from `0.00–100.00%`) and **Bar Alignment** (`Left`, `Center`, or `Right` horizontally; `Top`, `Center`, or `Bottom` vertically)
   - **Edge Offset** (independent **Top**, **Bottom**, **Left**, and **Right** screen-percentage margins from `0.00–100.00%`)
@@ -149,8 +160,8 @@ All customization options are stored in `~/.config/omarchy/who-let-the-dock-bar.
 
 ```text
 ├── Bar.qml, SettingsPanel.qml, BarWidget.qml   # Omarchy plugin entry points
-├── components/                                  # Reusable QML UI (DockStrip, BarAppGrid, ColorPickerField, BarBorderOverlay)
-├── lib/                                         # Pure JS logic (ConfigStore, BarModel, DockLogic, AppSearch, ShortcutHelper)
+├── components/                                  # Reusable QML UI (DockStrip, BarAppGrid, BarSearchPill, BarSearchOverlay, DefaultBrowserProbe, DesktopAppScreen, ColorPickerField, BarBorderOverlay)
+├── lib/                                         # Pure JS logic (ConfigStore, BarModel, DockLogic, AppSearch, SearchEngine, OmarchySettingsSearch, DesktopGridLogic, ShortcutHelper)
 ├── i18n/                                        # Translation catalogs
 ├── tests/                                       # Unit, offscreen Qt 6 QML & Omarchy compatibility tests
 ├── AGENTS.md                                    # Engineering guide, SOLID rules & upgrade playbook

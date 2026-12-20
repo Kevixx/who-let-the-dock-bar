@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "id": "io.github.kevixx.who-let-the-dock-bar",
-  "name": "My Nav Bar",
+  "name": "Omarchy Studio Bar",
   "version": "1.0.0",
   "author": "kevixx",
-  "description": "Customizable floating status bar with percentage geometry, custom icon and background colors or images, 5 border styles, optional merged app dock, directional slide animations, and shortcut setup",
+  "description": "Customizable floating bar with multi-display islands, colors, images, 5 border styles, merged app dock, multifunctional search launcher (apps, Omarchy settings, math, terminal & web), and phone-style wallpaper app screen",
   "kinds": [
     "bar",
     "panel",
@@ -16,8 +16,8 @@
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {
-    "displayName": "My Nav Bar",
-    "description": "Opens the live visual customization panel for My Nav Bar",
+    "displayName": "Omarchy Studio Bar",
+    "description": "Opens the live visual customization panel for Omarchy Studio Bar",
     "category": "Tools",
     "allowMultiple": false,
     "defaultSection": "right"

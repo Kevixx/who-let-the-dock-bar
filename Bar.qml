@@ -1249,6 +1249,14 @@ Item {
     }
   }
 
+  function saveDesktopAppsOrder(orderIds) {
+    var nextCfg = ConfigStore.withPatch(root.dockBarConfig, {
+      desktopAppsOrder: Array.isArray(orderIds) ? orderIds : []
+    })
+    root.dockBarConfig = nextCfg
+    dockBarConfigFile.setText(ConfigStore.serialize(nextCfg))
+  }
+
   function setSyncedHover(screenName, revealed) {
     var key = String(screenName || "")
     if (!key) return
@@ -2882,6 +2890,11 @@ Item {
 
   BarSearchOverlay {
     id: barSearchOverlay
+    bar: root
+  }
+
+  DesktopAppScreen {
+    id: desktopAppScreen
     bar: root
   }
 

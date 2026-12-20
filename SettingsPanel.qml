@@ -9,6 +9,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "lib/ConfigStore.js" as ConfigStore
+import "lib/DockLogic.js" as DockLogic
 import "lib/ShortcutHelper.js" as ShortcutHelper
 import "components"
 
@@ -191,6 +192,43 @@ Item {
     }
     return out
   }
+  readonly property var desktopAppsDisplayList: root.cfg && Array.isArray(root.cfg.desktopAppsDisplays)
+    ? root.cfg.desktopAppsDisplays
+    : [ConfigStore.PRIMARY_DISPLAY_TOKEN]
+  readonly property bool desktopAppsDisplaysIsAll: desktopAppsDisplayList.length === 0
+  readonly property bool desktopAppsDisplaysIsPrimary: desktopAppsDisplayList.length === 1
+    && desktopAppsDisplayList[0] === ConfigStore.PRIMARY_DISPLAY_TOKEN
+  readonly property var desktopAppsDisplayPickerEntries: {
+    const out = []
+    const seen = {}
+    const screens = root.connectedScreenList
+    for (let i = 0; i < screens.length; i++) {
+      const s = screens[i]
+      seen[s.name] = true
+      out.push({
+        name: s.name,
+        isPrimary: s.name === root.primaryScreenName,
+        connected: true,
+        width: s.width,
+        height: s.height
+      })
+    }
+    const saved = root.desktopAppsDisplayList || []
+    for (let j = 0; j < saved.length; j++) {
+      const n = saved[j]
+      if (!n || n === ConfigStore.PRIMARY_DISPLAY_TOKEN || seen[n]) continue
+      seen[n] = true
+      out.push({
+        name: n,
+        isPrimary: false,
+        connected: false,
+        width: 0,
+        height: 0
+      })
+    }
+    return out
+  }
+
   readonly property var refScreen: {
     const list = Quickshell.screens
     if (!list || list.length === 0) return null
@@ -543,6 +581,11 @@ Item {
     const base = root.allIslandsDisplaysMixed ? [] : root.activeDisplays
     const next = ConfigStore.toggleIslandDisplay(base, screenName)
     root.patchActivePlacement({ displays: next })
+  }
+
+  function toggleDesktopAppsDisplay(screenName) {
+    const next = ConfigStore.toggleIslandDisplay(root.desktopAppsDisplayList, screenName)
+    root.patchConfig({ desktopAppsDisplays: next })
   }
 
   function createNewIsland() {
@@ -1717,7 +1760,7 @@ Item {
           anchors.topMargin: Style.space(10)
           anchors.bottomMargin: Style.space(14)
           anchors.leftMargin: Style.space(18)
-          anchors.rightMargin: Style.space(18)
+          anchors.rightMargin: Style.space(22)
           contentWidth: width
           contentHeight: contentCol.implicitHeight
           clip: true
@@ -3671,7 +3714,348 @@ Item {
               }
             }
 
+            // --- Wallpaper App Screen ---
+            PanelSeparator { Layout.fillWidth: true }
+            PanelSectionHeader {
+              text: strings.t("section.desktopApps")
+              foreground: Commons.Color.popups.text
+            }
+
+            ToggleRow {
+              label: strings.t("desktopAppsEnabled")
+              hint: strings.t("desktopAppsEnabledHint")
+              checked: root.cfg.desktopAppsEnabled
+              onToggled: root.patchConfig({ desktopAppsEnabled: !root.cfg.desktopAppsEnabled })
+            }
+
+            ColumnLayout {
+              visible: root.cfg.desktopAppsEnabled
+              Layout.fillWidth: true
+              spacing: Style.space(10)
+
+              ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+                PlainText { text: strings.t("desktopAppsScrollDirection") }
+                ButtonGroup {
+                  Layout.fillWidth: true
+                  value: root.cfg.desktopAppsScrollDirection
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  options: [
+                    { value: "horizontal", label: strings.t("desktopAppsScroll.horizontal") },
+                    { value: "vertical", label: strings.t("desktopAppsScroll.vertical") }
+                  ]
+                  onChanged: function(val) { root.patchConfig({ desktopAppsScrollDirection: val }) }
+                }
+              }
+
+              ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+                PlainText { text: strings.t("desktopAppsTileStyle") }
+                ButtonGroup {
+                  Layout.fillWidth: true
+                  value: root.cfg.desktopAppsTileStyle
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  options: [
+                    { value: "clean", label: strings.t("desktopAppsStyle.clean") },
+                    { value: "glass", label: strings.t("desktopAppsStyle.glass") },
+                    { value: "iconOnly", label: strings.t("desktopAppsStyle.iconOnly") }
+                  ]
+                  onChanged: function(val) { root.patchConfig({ desktopAppsTileStyle: val }) }
+                }
+              }
+
+              ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+                PlainText { text: strings.t("desktopAppsDisplays") }
+
+                Flow {
+                  Layout.fillWidth: true
+                  spacing: Style.space(6)
+
+                  Button {
+                    text: strings.t("islandDisplays.all")
+                    bordered: true
+                    selected: root.desktopAppsDisplaysIsAll
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.patchConfig({ desktopAppsDisplays: [] })
+                  }
+
+                  Button {
+                    text: strings.t("islandDisplays.primary")
+                    tooltipText: root.primaryScreenName.length > 0
+                      ? strings.t("islandDisplays.primaryTooltip").arg(root.primaryScreenName)
+                      : ""
+                    bordered: true
+                    selected: root.desktopAppsDisplaysIsPrimary
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.patchConfig({ desktopAppsDisplays: [ConfigStore.PRIMARY_DISPLAY_TOKEN] })
+                  }
+
+                  Repeater {
+                    model: root.desktopAppsDisplayPickerEntries
+
+                    Button {
+                      required property var modelData
+                      readonly property bool displaySelected: !root.desktopAppsDisplaysIsAll
+                        && !root.desktopAppsDisplaysIsPrimary
+                        && root.desktopAppsDisplayList.indexOf(modelData.name) !== -1
+                      text: !modelData.connected
+                        ? strings.t("islandDisplays.offlineTag").arg(modelData.name)
+                        : (modelData.isPrimary && root.connectedScreenList.length > 1
+                          ? strings.t("islandDisplays.mainTag").arg(modelData.name)
+                          : modelData.name)
+                      tooltipText: modelData.connected && modelData.width > 0 && modelData.height > 0
+                        ? (modelData.name + " (" + modelData.width + "×" + modelData.height + ")")
+                        : modelData.name
+                      bordered: true
+                      selected: displaySelected
+                      foreground: Commons.Color.popups.text
+                      accent: Commons.Color.accent
+                      fontSize: Style.font.caption
+                      onClicked: root.toggleDesktopAppsDisplay(modelData.name)
+                    }
+                  }
+                }
+
+                PlainText {
+                  text: root.desktopAppsDisplaysIsAll
+                    ? strings.t("islandDisplaysHint.all")
+                    : (root.desktopAppsDisplaysIsPrimary
+                      ? (root.primaryScreenName.length > 0
+                        ? strings.t("islandDisplaysHint.primary").arg(root.primaryScreenName)
+                        : strings.t("islandDisplaysHint.primaryGeneric"))
+                      : strings.t("islandDisplaysHint.specific").arg(root.desktopAppsDisplayList.join(", ")))
+                  font.pixelSize: Style.font.caption
+                  color: Util.alpha(Commons.Color.popups.text, 0.62)
+                  Layout.fillWidth: true
+                  wrapMode: Text.WordWrap
+                }
+              }
+
+              SliderRow {
+                label: strings.t("desktopAppsColumns")
+                valueText: Commons.I18n.formatNumber(root.cfg.desktopAppsColumns, 0)
+                value: root.cfg.desktopAppsColumns
+                minimum: 2
+                maximum: 16
+                step: 1
+                integer: true
+                onValueEdited: function(v) { root.patchConfig({ desktopAppsColumns: Math.round(v) }) }
+              }
+
+              SliderRow {
+                label: strings.t("desktopAppsRows")
+                valueText: Commons.I18n.formatNumber(root.cfg.desktopAppsRows, 0)
+                value: root.cfg.desktopAppsRows
+                minimum: 2
+                maximum: 10
+                step: 1
+                integer: true
+                onValueEdited: function(v) { root.patchConfig({ desktopAppsRows: Math.round(v) }) }
+              }
+
+              SliderRow {
+                label: strings.t("desktopAppsIconSize")
+                valueText: Commons.I18n.formatNumber(root.cfg.desktopAppsIconSizePercent, 2) + "%"
+                value: root.cfg.desktopAppsIconSizePercent
+                minimum: 2.0
+                maximum: 14.0
+                step: 0.25
+                onValueEdited: function(v) { root.patchConfig({ desktopAppsIconSizePercent: v }) }
+              }
+
+              ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+                PlainText { text: strings.t("desktopAppsMargins") }
+
+                SliderRow {
+                  compact: true
+                  label: strings.t("offset.top")
+                  valueText: Commons.I18n.formatNumber(root.cfg.desktopAppsMarginTopPercent, 2) + "%"
+                  value: root.cfg.desktopAppsMarginTopPercent
+                  minimum: 0.0
+                  maximum: 40.0
+                  step: 0.5
+                  onValueEdited: function(v) { root.patchConfig({ desktopAppsMarginTopPercent: v }) }
+                }
+
+                SliderRow {
+                  compact: true
+                  label: strings.t("offset.bottom")
+                  valueText: Commons.I18n.formatNumber(root.cfg.desktopAppsMarginBottomPercent, 2) + "%"
+                  value: root.cfg.desktopAppsMarginBottomPercent
+                  minimum: 0.0
+                  maximum: 40.0
+                  step: 0.5
+                  onValueEdited: function(v) { root.patchConfig({ desktopAppsMarginBottomPercent: v }) }
+                }
+
+                SliderRow {
+                  compact: true
+                  label: strings.t("offset.left")
+                  valueText: Commons.I18n.formatNumber(root.cfg.desktopAppsMarginLeftPercent, 2) + "%"
+                  value: root.cfg.desktopAppsMarginLeftPercent
+                  minimum: 0.0
+                  maximum: 40.0
+                  step: 0.5
+                  onValueEdited: function(v) { root.patchConfig({ desktopAppsMarginLeftPercent: v }) }
+                }
+
+                SliderRow {
+                  compact: true
+                  label: strings.t("offset.right")
+                  valueText: Commons.I18n.formatNumber(root.cfg.desktopAppsMarginRightPercent, 2) + "%"
+                  value: root.cfg.desktopAppsMarginRightPercent
+                  minimum: 0.0
+                  maximum: 40.0
+                  step: 0.5
+                  onValueEdited: function(v) { root.patchConfig({ desktopAppsMarginRightPercent: v }) }
+                }
+              }
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                PlainText {
+                  Layout.fillWidth: true
+                  text: root.cfg.desktopAppsOrder.length > 0
+                    ? strings.t("desktopAppsCustomOrderCount").arg(root.cfg.desktopAppsOrder.length)
+                    : strings.t("desktopAppsResetOrderHint")
+                  font.pixelSize: Style.font.caption
+                  color: Util.alpha(Commons.Color.popups.text, 0.62)
+                  wrapMode: Text.WordWrap
+                }
+
+                Button {
+                  enabled: root.cfg.desktopAppsOrder.length > 0
+                  text: strings.t("desktopAppsResetOrder")
+                  tooltipText: strings.t("desktopAppsResetOrderHint")
+                  bordered: true
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  fontSize: Style.font.caption
+                  onClicked: root.patchConfig({ desktopAppsOrder: [] })
+                }
+              }
+            }
+
             Item { Layout.preferredHeight: Style.space(4) }
+          }
+        }
+
+        // --- Interactive Side Scrollbar ---
+        Item {
+          id: sideScroller
+          readonly property var geom: DockLogic.scrollbarGeometry(
+            bodyScroll.contentY,
+            bodyScroll.contentHeight,
+            bodyScroll.height,
+            height,
+            Style.space(28)
+          )
+          readonly property bool active: scrollTrackMouse.containsMouse || scrollTrackMouse.dragging
+
+          visible: geom.scrollable
+          anchors.top: bodyScroll.top
+          anchors.bottom: bodyScroll.bottom
+          anchors.right: parent.right
+          anchors.rightMargin: Style.space(4)
+          width: Style.space(14)
+          z: 50
+
+          // Subtle background rail.
+          Rectangle {
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            width: sideScroller.active ? Style.space(6) : Style.space(4)
+            radius: width / 2
+            color: Util.alpha(Commons.Color.popups.text, sideScroller.active ? 0.14 : 0.06)
+
+            Behavior on width {
+              NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+            }
+            Behavior on color {
+              ColorAnimation { duration: Style.duration(120) }
+            }
+          }
+
+          // Draggable thumb.
+          Rectangle {
+            id: scrollThumb
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: sideScroller.geom.thumbPos
+            width: sideScroller.active ? Style.space(6) : Style.space(4)
+            height: sideScroller.geom.thumbLength
+            radius: width / 2
+            color: scrollTrackMouse.dragging
+              ? Commons.Color.accent
+              : (scrollTrackMouse.containsMouse
+                ? Util.alpha(Commons.Color.accent, 0.80)
+                : Util.alpha(Commons.Color.popups.text, bodyScroll.moving ? 0.58 : 0.34))
+
+            Behavior on width {
+              NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
+            }
+            Behavior on color {
+              ColorAnimation { duration: Style.duration(120) }
+            }
+          }
+
+          WheelHandler {
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            target: null
+            onWheel: function(event) {
+              Util.wheelScroll(bodyScroll, event, Style.space(96))
+            }
+          }
+
+          MouseArea {
+            id: scrollTrackMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: dragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+            preventStealing: true
+
+            property bool dragging: false
+            property real grabOffsetY: 0
+
+            function scrollToThumbY(targetThumbY) {
+              const g = sideScroller.geom
+              if (!g.scrollable) return
+              bodyScroll.contentY = DockLogic.scrollOffsetFromThumb(targetThumbY, g.maxThumbTravel, g.maxScroll)
+            }
+
+            onPressed: function(mouse) {
+              const g = sideScroller.geom
+              if (!g.scrollable) return
+              dragging = true
+              if (mouse.y >= g.thumbPos && mouse.y <= g.thumbPos + g.thumbLength) {
+                grabOffsetY = mouse.y - g.thumbPos
+              } else {
+                grabOffsetY = g.thumbLength / 2
+                scrollToThumbY(mouse.y - grabOffsetY)
+              }
+            }
+
+            onPositionChanged: function(mouse) {
+              if (!dragging) return
+              scrollToThumbY(mouse.y - grabOffsetY)
+            }
+
+            onReleased: dragging = false
+            onCanceled: dragging = false
           }
         }
       }

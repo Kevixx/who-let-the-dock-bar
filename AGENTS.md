@@ -1,4 +1,4 @@
-# AGENTS.md — Engineering Guide for Nav Bar
+# AGENTS.md — Engineering Guide for Omarchy Studio Bar
 
 This document defines the architecture, coding principles, Omarchy 4.5 / 4.6+ & Marketplace rules, and automated verification workflow for `io.github.kevixx.who-let-the-dock-bar`.
 
@@ -29,13 +29,20 @@ io.github.kevixx.who-let-the-dock-bar/
 ├── components/                # Focused, reusable QML UI sub-components
 │   ├── BarAppGrid.qml         # Searchable Apps grid overlay with drag-into-bar pinning
 │   ├── BarBorderOverlay.qml   # Solid, dashed, dotted, double & glow 4-corner pill borders
+│   ├── BarSearchOverlay.qml   # Multifunctional search launcher (apps, Omarchy settings, math, terminal, web)
+│   ├── BarSearchPill.qml      # Compact bar icon trigger for the search overlay
 │   ├── ColorPickerField.qml   # Swatches, #RRGGBB input & 2D HSV color picker
+│   ├── DefaultBrowserProbe.qml# Live default browser & native search engine probe
+│   ├── DesktopAppScreen.qml   # Phone-style drag-to-reorder wallpaper app screen (WlrLayer.Bottom)
 │   └── DockStrip.qml          # Scrollable embedded app dock, edge-fade mask & context menu
 ├── lib/                       # Pure JS domain modules (no Qt/QML dependencies; unit-testable)
 │   ├── AppSearch.js           # Desktop entry matching & relevance ranking
 │   ├── BarModel.js            # Section ordering, drag rooms, cutouts & fullscreen math
 │   ├── ConfigStore.js         # Config schema, normalization, migrations & pill geometry math
+│   ├── DesktopGridLogic.js    # Wallpaper app grid ordering, compact reorder, pagination & geometry
 │   ├── DockLogic.js           # Pin ordering, running app merge, scroll & drop calculations
+│   ├── OmarchySettingsSearch.js # Dynamic Omarchy menu JSONC parser, i18n merger & safe route search
+│   ├── SearchEngine.js        # Safe math evaluator, default browser search, URL & terminal ranking
 │   └── ShortcutHelper.js      # Safe Hyprland bindings.lua managed-block parser/writer
 ├── i18n/                      # Localization strings
 │   └── en.json

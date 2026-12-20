@@ -181,7 +181,7 @@ Item {
       label: strings.t("settingsTooltip"),
       parentPath: strings.t("title"),
       description: strings.t("subtitle"),
-      aliases: ["nav bar", "navbar", "bar settings", "dock bar", "my nav bar"],
+      aliases: ["studio bar", "omarchy studio bar", "nav bar", "navbar", "bar settings", "dock bar"],
       customAction: "nav-bar-settings"
     }]
     root.settingsIndex = OmarchySettings.buildSettingsIndex(
