@@ -27,6 +27,9 @@ Item {
 
   property bool opened: false
   property var cfg: ConfigStore.defaults()
+  property bool configLoaded: false
+  property bool configLoadFailed: false
+  property string activeSection: "styling"
   property string selectedIslandId: "all"
   property string pendingSelectedIsland: ""
   property var shellLayoutWidgets: []
@@ -303,10 +306,34 @@ Item {
     atomicWrites: true
     printErrors: false
     onLoaded: {
-      root.cfg = ConfigStore.parseJson(text())
+      const res = ConfigStore.parseJsonResult(text())
+      if (!res.ok) {
+        root.configLoadFailed = true
+        if (!root.configLoaded) {
+          root.cfg = ConfigStore.defaults()
+          root.configLoaded = true
+          root.validateSelectedIsland()
+        }
+        return
+      }
+      root.configLoadFailed = false
+      root.configLoaded = true
+      root.cfg = res.config
       root.validateSelectedIsland()
     }
-    onLoadFailed: {
+    onLoadFailed: function(error) {
+      const isMissing = (error === FileViewError.FileNotFound)
+      if (!isMissing) {
+        root.configLoadFailed = true
+        if (!root.configLoaded) {
+          root.cfg = ConfigStore.defaults()
+          root.configLoaded = true
+          root.validateSelectedIsland()
+        }
+        return
+      }
+      root.configLoadFailed = false
+      root.configLoaded = true
       root.cfg = ConfigStore.defaults()
       root.validateSelectedIsland()
     }
@@ -430,11 +457,32 @@ Item {
       }
       if (root.pendingShortcutOp) {
         const op = root.pendingShortcutOp
-        root.savingShortcutOp = op
         root.pendingShortcutOp = null
-        // Defer setText out of FileView.onLoaded so Quickshell finishes clearing
-        // the read operation first; otherwise it drops the write's saved signal.
-        Qt.callLater(function() { root.commitShortcutOp(content, op) })
+        const postLoadConflict = op.action === "set"
+          ? root.liveConflictFor(op.scope, op.combo, op.label, root.liveHyprBinds)
+          : null
+        if (postLoadConflict && !ShortcutHelper.isConflictConfirmed(postLoadConflict, op.confirmedConflict)) {
+          shortcutOpTimer.stop()
+          root.pendingConfirmOp = {
+            op: {
+              scope: op.scope,
+              action: op.action,
+              combo: op.combo,
+              label: op.label,
+              silent: op.silent,
+              confirmedConflict: null
+            },
+            conflict: postLoadConflict,
+            ownerChanged: !!op.confirmedConflict
+          }
+          shortcutConfirmDialog.selectedIndex = 0
+          Qt.callLater(function() { if (root.opened && root.pendingConfirmOp) keyScope.forceActiveFocus() })
+        } else {
+          root.savingShortcutOp = op
+          // Defer setText out of FileView.onLoaded so Quickshell finishes clearing
+          // the read operation first; otherwise it drops the write's saved signal.
+          Qt.callLater(function() { root.commitShortcutOp(content, op) })
+        }
       }
     }
     onLoadFailed: function(error) {
@@ -589,8 +637,19 @@ Item {
           if (!op.silent) root.setShortcutStatus(op.scope, strings.t("shortcutProbeError"), true)
         } else {
           const conflict = root.liveConflictFor(op.scope, op.combo, op.label, parsed.bindsBySig)
-          if (conflict && !op.confirmedReplace) {
-            root.pendingConfirmOp = { op: op, conflict: conflict }
+          if (conflict && !ShortcutHelper.isConflictConfirmed(conflict, op.confirmedConflict)) {
+            root.pendingConfirmOp = {
+              op: {
+                scope: op.scope,
+                action: op.action,
+                combo: op.combo,
+                label: op.label,
+                silent: op.silent,
+                confirmedConflict: null
+              },
+              conflict: conflict,
+              ownerChanged: !!op.confirmedConflict
+            }
             shortcutConfirmDialog.selectedIndex = 0
             Qt.callLater(function() { if (root.opened && root.pendingConfirmOp) keyScope.forceActiveFocus() })
           } else {
@@ -607,8 +666,10 @@ Item {
   }
 
   function saveConfig(next) {
-    root.cfg = next
-    configFile.setText(ConfigStore.serialize(next))
+    const normalized = ConfigStore.normalize(next)
+    root.cfg = normalized
+    if (!root.configLoaded || root.configLoadFailed) return
+    configFile.setText(ConfigStore.serialize(normalized))
   }
 
   function patchConfig(patch) {
@@ -799,8 +860,7 @@ Item {
       settingsWidgetSeeded: wasSeeded
     })
     root.selectedIslandId = "all"
-    root.cfg = next
-    configFile.setText(ConfigStore.serialize(next))
+    root.saveConfig(next)
     if (wasEnabled && !next.dockEnabled && restoreVis && root.shellDockVisibility === "off") {
       root.shellDockVisibility = restoreVis
       Util.execArgv(["omarchy-dock", "visibility", restoreVis])
@@ -986,16 +1046,18 @@ Item {
     const pending = root.pendingConfirmOp
     root.pendingConfirmOp = null
     Qt.callLater(function() { if (root.opened) keyScope.forceActiveFocus() })
-    if (!pending || !pending.op) return
-    const confirmedOp = {
+    if (!pending || !pending.op || !pending.conflict) return
+    const recheckOp = {
       scope: pending.op.scope,
       action: pending.op.action,
       combo: pending.op.combo,
       label: pending.op.label,
       silent: pending.op.silent,
-      confirmedReplace: true
+      confirmedConflict: pending.conflict
     }
-    root.startWriteShortcutOp(confirmedOp)
+    // Recheck live Hyprland bindings before writing so any new or changed owner
+    // that appeared while the dialog was open triggers a fresh confirmation.
+    root.refreshLiveHyprBinds(recheckOp)
   }
 
   function commitShortcutOp(existingText, op) {
@@ -1079,7 +1141,7 @@ Item {
       combo: clean,
       label: "",
       silent: false,
-      confirmedReplace: false
+      confirmedConflict: null
     })
   }
 
@@ -1109,7 +1171,7 @@ Item {
       combo: clean,
       label: root.editingAll ? "" : (root.activeCfg.islandName || strings.t("islandMain")),
       silent: false,
-      confirmedReplace: false
+      confirmedConflict: null
     })
   }
 
@@ -1251,6 +1313,17 @@ Item {
     }
   }
 
+  function selectSection(sectionId) {
+    const next = String(sectionId || "styling")
+    root.activeSlider = null
+    root.recordingShortcut = false
+    root.recordingSearchShortcut = false
+    if (root.activeSection !== next) {
+      root.activeSection = next
+    }
+    bodyScroll.contentY = 0
+  }
+
   function open(payloadJson) {
     root.pendingSelectedIsland = ""
     if (payloadJson) {
@@ -1260,6 +1333,9 @@ Item {
           root.pendingSelectedIsland = parsed.island
           if (parsed.island === "all" || parsed.island === "main" || ConfigStore.findIsland(root.cfg, parsed.island)) {
             root.selectedIslandId = parsed.island
+          }
+          if (root.activeSection !== "islands" && root.activeSection !== "styling" && root.activeSection !== "behavior") {
+            root.activeSection = "styling"
           }
         }
       } catch (e) {}
@@ -1275,6 +1351,7 @@ Item {
     root.searchShortcutStatus = ""
     root.searchShortcutStatusError = false
     root.imagePickerError = ""
+    bodyScroll.contentY = 0
     root.opened = true
     Qt.callLater(function() {
       if (root.opened) keyScope.forceActiveFocus()
@@ -1778,6 +1855,109 @@ Item {
     }
   }
 
+  component NavTabItem: Rectangle {
+    id: navTab
+
+    property string sectionId: ""
+    property string icon: ""
+    property string label: ""
+    property bool activeDot: false
+    property string badgeText: ""
+    readonly property bool selected: root.activeSection === sectionId
+
+    Layout.fillWidth: true
+    implicitHeight: Style.space(36)
+    radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(7)) : Style.space(6)
+    color: selected
+      ? Util.alpha(Commons.Color.accent, 0.14)
+      : (navMouse.containsMouse ? Style.hoverFill : "transparent")
+
+    Behavior on color {
+      ColorAnimation { duration: Style.duration(120) }
+    }
+
+    // Left accent wedge indicating the active section.
+    Rectangle {
+      anchors.left: parent.left
+      anchors.leftMargin: Style.space(2)
+      anchors.verticalCenter: parent.verticalCenter
+      width: Style.space(3)
+      height: navTab.selected ? Math.max(Style.space(16), parent.height - Style.space(14)) : 0
+      radius: width / 2
+      color: Commons.Color.accent
+      opacity: navTab.selected ? 1.0 : 0.0
+
+      Behavior on height {
+        NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic }
+      }
+      Behavior on opacity {
+        NumberAnimation { duration: Style.duration(140) }
+      }
+    }
+
+    RowLayout {
+      anchors.fill: parent
+      anchors.leftMargin: Style.space(11)
+      anchors.rightMargin: Style.space(10)
+      spacing: Style.space(8)
+
+      Text {
+        text: navTab.icon
+        textFormat: Text.PlainText
+        color: navTab.selected ? Commons.Color.accent : Util.alpha(Commons.Color.popups.text, 0.72)
+        font.family: Style.font.family
+        font.pixelSize: Style.font.body + Style.space(1)
+        Layout.alignment: Qt.AlignVCenter
+      }
+
+      PlainText {
+        text: navTab.label
+        font.pixelSize: Style.font.body
+        font.bold: navTab.selected
+        color: navTab.selected ? Commons.Color.accent : Commons.Color.popups.text
+        elide: Text.ElideRight
+        Layout.fillWidth: true
+        Layout.alignment: Qt.AlignVCenter
+      }
+
+      Rectangle {
+        visible: navTab.badgeText.length > 0
+        implicitWidth: Math.max(Style.space(18), badgeLbl.implicitWidth + Style.space(8))
+        implicitHeight: Style.space(18)
+        radius: implicitHeight / 2
+        color: navTab.selected ? Util.alpha(Commons.Color.accent, 0.24) : Util.alpha(Commons.Color.popups.text, 0.10)
+        Layout.alignment: Qt.AlignVCenter
+
+        PlainText {
+          id: badgeLbl
+          anchors.centerIn: parent
+          text: navTab.badgeText
+          font.pixelSize: Math.max(9, Style.font.caption - 1)
+          font.bold: true
+          color: navTab.selected ? Commons.Color.accent : Util.alpha(Commons.Color.popups.text, 0.78)
+        }
+      }
+
+      Rectangle {
+        visible: navTab.activeDot && navTab.badgeText.length === 0
+        width: Style.space(6)
+        height: Style.space(6)
+        radius: width / 2
+        color: Commons.Color.accent
+        opacity: navTab.selected ? 1.0 : 0.78
+        Layout.alignment: Qt.AlignVCenter
+      }
+    }
+
+    MouseArea {
+      id: navMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: root.selectSection(navTab.sectionId)
+    }
+  }
+
   OverlayWindow {
     id: overlay
     shown: root.opened && !root.pickingImage
@@ -1813,13 +1993,14 @@ Item {
         }
       }
 
-      readonly property real cardWidth: Math.min(Style.space(460), Math.max(Style.space(320), parent.width - Style.space(48)))
-      readonly property real maxCardHeight: Math.min(Style.space(660), Math.max(Style.space(320), parent.height - Style.space(110)))
+      readonly property real cardWidth: Math.min(Style.space(680), Math.max(Style.space(480), parent.width - Style.space(48)))
+      readonly property real cardHeight: Math.min(Style.space(650), Math.max(Style.space(360), parent.height - Style.space(96)))
+      readonly property real sidebarWidth: Math.min(Style.space(174), Math.max(Style.space(138), Math.round(cardWidth * 0.265)))
 
       BorderSurface {
         id: card
         width: keyScope.cardWidth
-        height: Math.min(keyScope.maxCardHeight, contentCol.implicitHeight + headerBar.height + Style.space(38))
+        height: keyScope.cardHeight
         x: Math.round((parent.width - width) / 2)
         // Offset slightly away from the bar edge so the user can watch the
         // live bar morph while dragging sliders.
@@ -1908,14 +2089,6 @@ Item {
             }
 
             Button {
-              text: strings.t("resetDefaults")
-              bordered: true
-              foreground: Commons.Color.popups.text
-              accent: Commons.Color.accent
-              onClicked: root.resetDefaults()
-            }
-
-            Button {
               text: "×"
               tooltipText: strings.t("close")
               bordered: true
@@ -1932,16 +2105,201 @@ Item {
           }
         }
 
+        // --- Left Section Navigation Wedge / Rail ---
+        Rectangle {
+          id: sidebarRail
+          anchors.top: headerBar.bottom
+          anchors.bottom: parent.bottom
+          anchors.bottomMargin: card.contentBottomInset
+          anchors.left: parent.left
+          anchors.leftMargin: card.contentLeftInset
+          width: keyScope.sidebarWidth
+          bottomLeftRadius: Math.max(0, card.radius - 1)
+          color: Util.alpha(Commons.Color.popups.text, 0.028)
+
+          ColumnLayout {
+            anchors.fill: parent
+            anchors.topMargin: Style.space(10)
+            anchors.bottomMargin: Style.space(12)
+            anchors.leftMargin: Style.space(8)
+            anchors.rightMargin: Style.space(8)
+            spacing: Style.space(4)
+
+            NavTabItem {
+              sectionId: "islands"
+              icon: "󰕮"
+              label: strings.t("nav.islands")
+              badgeText: root.hasExtraIslands ? String(1 + root.cfg.islands.length) : ""
+            }
+
+            NavTabItem {
+              sectionId: "styling"
+              icon: "󰏘"
+              label: strings.t("nav.styling")
+            }
+
+            NavTabItem {
+              sectionId: "behavior"
+              icon: "󰒓"
+              label: strings.t("nav.behavior")
+            }
+
+            Rectangle {
+              Layout.fillWidth: true
+              Layout.topMargin: Style.space(4)
+              Layout.bottomMargin: Style.space(4)
+              Layout.leftMargin: Style.space(6)
+              Layout.rightMargin: Style.space(6)
+              height: 1
+              color: Util.alpha(Commons.Color.popups.text, 0.10)
+            }
+
+            NavTabItem {
+              sectionId: "dock"
+              icon: "󰀻"
+              label: strings.t("nav.dock")
+              activeDot: root.cfg.dockEnabled
+            }
+
+            NavTabItem {
+              sectionId: "search"
+              icon: "󰍉"
+              label: strings.t("nav.search")
+              activeDot: root.cfg.searchEnabled || root.cfg.desktopAppsSearchEnabled
+            }
+
+            NavTabItem {
+              sectionId: "appgrid"
+              icon: "󰕰"
+              label: strings.t("nav.appgrid")
+              activeDot: root.cfg.desktopAppsEnabled
+            }
+
+            Item { Layout.fillHeight: true }
+
+            Rectangle {
+              Layout.fillWidth: true
+              Layout.bottomMargin: Style.space(4)
+              height: 1
+              color: Util.alpha(Commons.Color.popups.text, 0.10)
+            }
+
+            Button {
+              Layout.fillWidth: true
+              text: strings.t("resetDefaults")
+              bordered: true
+              foreground: Commons.Color.popups.text
+              accent: Commons.Color.accent
+              fontSize: Style.font.caption
+              onClicked: root.resetDefaults()
+            }
+          }
+        }
+
+        // Crisp vertical divider separating the left section rail from content.
+        Rectangle {
+          id: sidebarDivider
+          anchors.top: headerBar.bottom
+          anchors.bottom: parent.bottom
+          anchors.bottomMargin: card.contentBottomInset
+          anchors.left: sidebarRail.right
+          width: 1
+          color: Util.alpha(Commons.Color.popups.text, 0.12)
+        }
+
+        // --- Sticky Island Scope Bar (shown on Bar Styling & Bar Behavior tabs) ---
+        Item {
+          id: scopeStrip
+          readonly property bool shown: root.activeSection === "styling" || root.activeSection === "behavior"
+          visible: shown
+          anchors.top: headerBar.bottom
+          anchors.left: sidebarDivider.right
+          anchors.right: parent.right
+          height: shown ? (scopeStripFlow.implicitHeight + Style.space(16)) : 0
+
+          Flow {
+            id: scopeStripFlow
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: Style.space(16)
+            anchors.rightMargin: Style.space(16)
+            spacing: Style.space(6)
+
+            PlainText {
+              text: strings.t("nav.scopeLabel") + ":"
+              font.pixelSize: Style.font.caption
+              color: Util.alpha(Commons.Color.popups.text, 0.58)
+              height: Style.space(26)
+              verticalAlignment: Text.AlignVCenter
+            }
+
+            Button {
+              text: strings.t("islandAll")
+              bordered: true
+              selected: root.editingAll
+              foreground: Commons.Color.popups.text
+              accent: Commons.Color.accent
+              fontSize: Style.font.caption
+              onHovered: function(h) { root.setHoveredIslandPill("all", h) }
+              onClicked: root.selectedIslandId = "all"
+            }
+
+            Button {
+              text: root.cfg.mainName || strings.t("islandMain")
+              bordered: true
+              selected: root.editingMain
+              foreground: Commons.Color.popups.text
+              accent: Commons.Color.accent
+              fontSize: Style.font.caption
+              onHovered: function(h) { root.setHoveredIslandPill("main", h) }
+              onClicked: root.selectedIslandId = "main"
+            }
+
+            Repeater {
+              model: root.cfg.islands
+
+              Button {
+                required property var modelData
+                text: modelData.name
+                bordered: true
+                selected: root.selectedIslandId === modelData.id
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                fontSize: Style.font.caption
+                onHovered: function(h) { root.setHoveredIslandPill(modelData.id, h) }
+                onClicked: root.selectedIslandId = modelData.id
+              }
+            }
+
+            Button {
+              text: "+"
+              tooltipText: strings.t("nav.manageIslandsTooltip")
+              bordered: true
+              foreground: Commons.Color.accent
+              accent: Commons.Color.accent
+              fontSize: Style.font.caption
+              onClicked: root.selectSection("islands")
+            }
+          }
+
+          PanelSeparator {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+          }
+        }
+
         // --- Scrollable body ---
         Flickable {
           id: bodyScroll
-          anchors.top: headerBar.bottom
+          anchors.top: scopeStrip.shown ? scopeStrip.bottom : headerBar.bottom
           anchors.bottom: parent.bottom
-          anchors.left: parent.left
+          anchors.left: sidebarDivider.right
           anchors.right: parent.right
-          anchors.topMargin: Style.space(10)
+          anchors.topMargin: Style.space(12)
           anchors.bottomMargin: Style.space(14)
-          anchors.leftMargin: Style.space(18)
+          anchors.leftMargin: Style.space(16)
           anchors.rightMargin: Style.space(22)
           contentWidth: width
           contentHeight: contentCol.implicitHeight
@@ -1953,7 +2311,32 @@ Item {
             width: bodyScroll.width
             spacing: Style.space(12)
 
-            // === 0. Bar Islands ===
+            Rectangle {
+              visible: root.configLoadFailed
+              Layout.fillWidth: true
+              implicitHeight: configErrorBannerText.implicitHeight + Style.space(16)
+              radius: Style.cornerRadius
+              color: Util.alpha(Commons.Color.urgent, 0.14)
+              border.width: 1
+              border.color: Util.alpha(Commons.Color.urgent, 0.5)
+
+              PlainText {
+                id: configErrorBannerText
+                anchors.fill: parent
+                anchors.margins: Style.space(8)
+                text: strings.t("configLoadErrorBanner")
+                font.pixelSize: Style.font.caption
+                color: Commons.Color.urgent
+                wrapMode: Text.WordWrap
+              }
+            }
+
+            // === Tab 0: Bar Islands ===
+            ColumnLayout {
+              visible: root.activeSection === "islands"
+              Layout.fillWidth: true
+              spacing: Style.space(12)
+
             PanelSectionHeader {
               Layout.fillWidth: true
               text: strings.t("section.islands")
@@ -2258,8 +2641,19 @@ Item {
                 }
               }
             }
+            }
 
-            // === Quick Preview Action (scoped to active island or all islands) ===
+            // === Tab 2: Bar Behavior (Visibility, Animation & Shortcut) ===
+            ColumnLayout {
+              visible: root.activeSection === "behavior"
+              Layout.fillWidth: true
+              spacing: Style.space(12)
+
+            ScopedSectionHeader {
+              text: strings.t("section.visibility")
+            }
+
+            // Quick Preview Action (scoped to active island or all islands)
             Button {
               Layout.fillWidth: true
               text: root.editingAll
@@ -2269,13 +2663,6 @@ Item {
               foreground: Commons.Color.popups.text
               accent: Commons.Color.accent
               onClicked: root.previewAnimation()
-            }
-
-            PanelSeparator { Layout.fillWidth: true }
-
-            // === 1. Visibility, Animation & Shortcut ===
-            ScopedSectionHeader {
-              text: strings.t("section.visibility")
             }
 
             ColumnLayout {
@@ -2605,10 +2992,14 @@ Item {
                 wrapMode: Text.WordWrap
               }
             }
+            }
 
-            PanelSeparator { Layout.fillWidth: true }
+            // === Tab 1: Bar Styling (Geometry, Colors & Background, Border) ===
+            ColumnLayout {
+              visible: root.activeSection === "styling"
+              Layout.fillWidth: true
+              spacing: Style.space(12)
 
-            // === 2. Bar Geometry ===
             ScopedSectionHeader {
               text: strings.t("section.geometry")
             }
@@ -3558,10 +3949,14 @@ Item {
               onValueEdited: function(v) { root.patchActiveStyle({ borderOpacity: Math.round(v * 100) / 100 }) }
               onResetClicked: root.patchActiveStyle({ borderOpacity: 100 })
             }
+            }
 
-            PanelSeparator { Layout.fillWidth: true }
+            // === Tab 3: Merged App Dock ===
+            ColumnLayout {
+              visible: root.activeSection === "dock"
+              Layout.fillWidth: true
+              spacing: Style.space(12)
 
-            // === 5. Merged App Dock ===
             ScopedSectionHeader {
               text: strings.t("section.dock")
               globalOnly: true
@@ -3674,10 +4069,14 @@ Item {
               checked: root.cfg.dockShowAppsButton
               onToggled: root.patchConfig({ dockShowAppsButton: !root.cfg.dockShowAppsButton })
             }
+            }
 
-            PanelSeparator { Layout.fillWidth: true }
+            // === Tab 4: Multifunctional Search Bar ===
+            ColumnLayout {
+              visible: root.activeSection === "search"
+              Layout.fillWidth: true
+              spacing: Style.space(12)
 
-            // === 6. Multifunctional Search Bar ===
             ScopedSectionHeader {
               text: strings.t("section.search")
               globalOnly: true
@@ -3690,8 +4089,28 @@ Item {
               onToggled: root.patchConfig({ searchEnabled: !root.cfg.searchEnabled })
             }
 
+            ToggleRow {
+              label: strings.t("desktopAppsSearchEnabled")
+              hint: root.cfg.desktopAppsEnabled
+                ? strings.t("desktopAppsSearchEnabledHint")
+                : strings.t("desktopAppsSearchRequiresGridHint")
+              checked: root.cfg.desktopAppsSearchEnabled
+              onToggled: root.patchConfig({ desktopAppsSearchEnabled: !root.cfg.desktopAppsSearchEnabled })
+            }
+
+            SliderRow {
+              visible: root.cfg.desktopAppsSearchEnabled
+              label: strings.t("desktopAppsSearchTopOffset")
+              valueText: Commons.I18n.formatNumber(root.cfg.desktopAppsSearchTopOffsetPercent, 2) + "%"
+              value: root.cfg.desktopAppsSearchTopOffsetPercent
+              minimum: 0.0
+              maximum: 40.0
+              step: 0.5
+              onValueEdited: function(v) { root.patchConfig({ desktopAppsSearchTopOffsetPercent: v }) }
+            }
+
             BorderSurface {
-              visible: root.cfg.searchEnabled
+              visible: root.cfg.searchEnabled || root.cfg.desktopAppsSearchEnabled
               Layout.fillWidth: true
               implicitHeight: searchEngineInfoText.implicitHeight + Style.space(14)
               radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(6)) : Style.space(4)
@@ -3774,7 +4193,7 @@ Item {
             }
 
             ColumnLayout {
-              visible: root.cfg.searchEnabled
+              visible: root.cfg.searchEnabled || root.cfg.desktopAppsSearchEnabled
               Layout.fillWidth: true
               spacing: Style.space(8)
 
@@ -3895,9 +4314,14 @@ Item {
                 wrapMode: Text.WordWrap
               }
             }
+            }
 
-            // --- Wallpaper App Screen ---
-            PanelSeparator { Layout.fillWidth: true }
+            // === Tab 5: Wallpaper App Screen ===
+            ColumnLayout {
+              visible: root.activeSection === "appgrid"
+              Layout.fillWidth: true
+              spacing: Style.space(12)
+
             PanelSectionHeader {
               text: strings.t("section.desktopApps")
               foreground: Commons.Color.popups.text
@@ -3914,6 +4338,63 @@ Item {
               visible: root.cfg.desktopAppsEnabled
               Layout.fillWidth: true
               spacing: Style.space(10)
+
+              BorderSurface {
+                Layout.fillWidth: true
+                implicitHeight: gridSearchMirrorRow.implicitHeight + Style.space(14)
+                radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(6)) : Style.space(4)
+                color: Util.alpha(Commons.Color.popups.text, 0.04)
+                borderSpec: Border.flat(Util.alpha(Commons.Color.popups.text, 0.14), 1)
+
+                RowLayout {
+                  id: gridSearchMirrorRow
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  anchors.leftMargin: Style.space(10)
+                  anchors.rightMargin: Style.space(10)
+                  spacing: Style.space(8)
+
+                  PlainText {
+                    Layout.fillWidth: true
+                    text: strings.t("desktopAppsSearchMirrorHint")
+                    font.pixelSize: Style.font.caption
+                    color: Util.alpha(Commons.Color.popups.text, 0.72)
+                    wrapMode: Text.WordWrap
+                  }
+
+                  Button {
+                    text: strings.t("nav.openSearchSettings")
+                    bordered: true
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.selectSection("search")
+                  }
+
+                  Button {
+                    text: root.cfg.desktopAppsSearchEnabled ? strings.t("desktopAppsSearchMirrorOn") : strings.t("desktopAppsSearchMirrorOff")
+                    bordered: true
+                    selected: root.cfg.desktopAppsSearchEnabled
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.patchConfig({ desktopAppsSearchEnabled: !root.cfg.desktopAppsSearchEnabled })
+                  }
+                }
+              }
+
+              SliderRow {
+                visible: root.cfg.desktopAppsSearchEnabled
+                compact: true
+                label: strings.t("desktopAppsSearchTopOffset")
+                valueText: Commons.I18n.formatNumber(root.cfg.desktopAppsSearchTopOffsetPercent, 2) + "%"
+                value: root.cfg.desktopAppsSearchTopOffsetPercent
+                minimum: 0.0
+                maximum: 40.0
+                step: 0.5
+                onValueEdited: function(v) { root.patchConfig({ desktopAppsSearchTopOffsetPercent: v }) }
+              }
 
               ColumnLayout {
                 Layout.fillWidth: true
@@ -4143,6 +4624,7 @@ Item {
                 }
               }
             }
+            }
 
             Item { Layout.preferredHeight: Style.space(4) }
           }
@@ -4269,7 +4751,7 @@ Item {
         cancelText: strings.t("shortcutConfirmKeep")
         confirmText: strings.t("shortcutConfirmReplace")
         message: root.pendingConfirmOp && root.pendingConfirmOp.conflict && root.pendingConfirmOp.op
-          ? strings.t("shortcutConfirmReplaceMessage")
+          ? strings.t(root.pendingConfirmOp.ownerChanged ? "shortcutConfirmReplaceChangedMessage" : "shortcutConfirmReplaceMessage")
               .arg(root.pendingConfirmOp.conflict.combo)
               .arg(root.pendingConfirmOp.conflict.summary)
               .arg(root.targetActionLabelForScope(root.pendingConfirmOp.op.scope, root.pendingConfirmOp.op.label))

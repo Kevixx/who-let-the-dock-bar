@@ -621,7 +621,7 @@ Item {
   onWidgetHostsChanged: Qt.callLater(prunePluginBarApis)
 
   Component.onDestruction: {
-    var restoreVis = root.barWasActive && root.dockEnabled
+    var restoreVis = root.barWasActive && root.dockEnabled && !root.dockBarConfigLoadFailed
       ? ConfigStore.standaloneDockRestoreTarget(root.dockBarConfig)
       : ""
     if (restoreVis) {
@@ -996,8 +996,7 @@ Item {
         offsetBottomPercent: placement.offsetBottomPercent,
         offsetLeftPercent: placement.offsetLeftPercent
       })
-      root.dockBarConfig = nextIslCfg
-      dockBarConfigFile.setText(ConfigStore.serialize(nextIslCfg))
+      root.persistDockBarConfig(nextIslCfg)
       return
     }
 
@@ -1018,8 +1017,7 @@ Item {
         offsetBottomPercent: placement.offsetBottomPercent,
         offsetLeftPercent: placement.offsetLeftPercent
       })
-      root.dockBarConfig = nextCfg
-      dockBarConfigFile.setText(ConfigStore.serialize(nextCfg))
+      root.persistDockBarConfig(nextCfg)
     }
     if (posChanged) {
       setBarPosition(placement.position)
@@ -1070,6 +1068,7 @@ Item {
   // Live customization store (~/.config/omarchy/who-let-the-dock-bar.json).
   property var dockBarConfig: ConfigStore.defaults()
   property bool dockBarConfigLoaded: false
+  property bool dockBarConfigLoadFailed: false
   property bool dockOwnershipMigrationNeeded: false
   property bool barWasActive: false
   property bool dockActivationSynced: false
@@ -1093,7 +1092,7 @@ Item {
     interval: 300
     repeat: false
     onTriggered: {
-      if (!root.barWasActive || !root.dockBarConfigLoaded || !root.dockEnabled) return
+      if (!root.barWasActive || !root.dockBarConfigLoaded || root.dockBarConfigLoadFailed || !root.dockEnabled) return
       var targetPath = root.omarchyConfigDir + "/shell.json"
       if (shellConfigSnapshotFile.path !== targetPath) {
         shellConfigSnapshotFile.path = targetPath
@@ -1104,7 +1103,7 @@ Item {
   }
 
   function scheduleMergedDockSync() {
-    if (root.dockActivationSynced || !root.dockBarConfigLoaded || !root.barWasActive) return
+    if (root.dockActivationSynced || !root.dockBarConfigLoaded || root.dockBarConfigLoadFailed || !root.barWasActive) return
     if (!root.dockEnabled) {
       root.dockActivationSynced = true
       return
@@ -1113,7 +1112,7 @@ Item {
   }
 
   function syncMergedDockFromShellJson(raw) {
-    if (root.dockActivationSynced || !root.barWasActive || !root.dockEnabled) return
+    if (root.dockActivationSynced || !root.dockBarConfigLoaded || root.dockBarConfigLoadFailed || !root.barWasActive || !root.dockEnabled) return
     try {
       var parsed = JSON.parse(String(raw || ""))
       var activeId = parsed && parsed.bar && typeof parsed.bar === "object"
@@ -1131,7 +1130,7 @@ Item {
         // migrated standaloneDockManaged flag once when upgrading a legacy file.
         if (root.dockOwnershipMigrationNeeded) {
           root.dockOwnershipMigrationNeeded = false
-          dockBarConfigFile.setText(ConfigStore.serialize(root.dockBarConfig))
+          root.persistDockBarConfig(root.dockBarConfig)
         }
         return
       }
@@ -1140,8 +1139,7 @@ Item {
         standaloneDockVisibility: curVis,
         standaloneDockManaged: true
       })
-      root.dockBarConfig = nextCfg
-      dockBarConfigFile.setText(ConfigStore.serialize(nextCfg))
+      root.persistDockBarConfig(nextCfg)
       Util.execArgv(["omarchy-dock", "visibility", "off"])
     } catch (e) {}
   }
@@ -1161,8 +1159,18 @@ Item {
     Util.execArgv(["omarchy-shell", "shell", "rescanPlugins"])
   }
 
+  function persistDockBarConfig(nextCfg) {
+    const normalized = ConfigStore.normalize(nextCfg)
+    root.dockBarConfig = normalized
+    // Never overwrite an existing config file on disk while initial loading
+    // has not completed or after a read/parse error on that file.
+    if (!root.dockBarConfigLoaded || root.dockBarConfigLoadFailed) return false
+    dockBarConfigFile.setText(ConfigStore.serialize(normalized))
+    return true
+  }
+
   function maybeSeedSettingsWidget() {
-    if (root.settingsWidgetSeedAttempted || !root.dockBarConfigLoaded) return
+    if (root.settingsWidgetSeedAttempted || !root.dockBarConfigLoaded || root.dockBarConfigLoadFailed) return
     if (root.dockBarConfig && root.dockBarConfig.settingsWidgetSeeded) {
       root.settingsWidgetSeedAttempted = true
       return
@@ -1192,8 +1200,7 @@ Item {
       })
     }
     const nextCfg = ConfigStore.withPatch(root.dockBarConfig, { settingsWidgetSeeded: true })
-    root.dockBarConfig = nextCfg
-    dockBarConfigFile.setText(ConfigStore.serialize(nextCfg))
+    root.persistDockBarConfig(nextCfg)
   }
 
   onShellChanged: Qt.callLater(root.maybeSeedSettingsWidget)
@@ -1207,21 +1214,42 @@ Item {
     printErrors: false
     onLoaded: {
       const rawText = String(text() || "")
-      try {
-        const parsed = JSON.parse(rawText)
-        if (parsed && typeof parsed === "object") {
-          if (parsed.showSettingsButton === false) {
-            root.legacyHideSettingsButton = true
-          }
-          root.dockOwnershipMigrationNeeded = (parsed.standaloneDockManaged === undefined)
+      const res = ConfigStore.parseJsonResult(rawText)
+      if (!res.ok) {
+        // Preserve the existing file on disk when parsing fails (malformed,
+        // empty/truncated, or oversized JSON): keep running in-memory without
+        // overwriting the saved file at startup or on reload.
+        root.dockBarConfigLoadFailed = true
+        if (!root.dockBarConfigLoaded) {
+          root.dockBarConfig = ConfigStore.defaults()
+          root.dockBarConfigLoaded = true
         }
-      } catch (e) {}
-      root.dockBarConfig = ConfigStore.parseJson(rawText)
+        return
+      }
+      root.dockBarConfigLoadFailed = false
+      const parsed = res.raw
+      if (parsed.showSettingsButton === false) {
+        root.legacyHideSettingsButton = true
+      }
+      root.dockOwnershipMigrationNeeded = (parsed.standaloneDockManaged === undefined)
+      root.dockBarConfig = res.config
       root.dockBarConfigLoaded = true
       Qt.callLater(root.maybeSeedSettingsWidget)
       Qt.callLater(root.scheduleMergedDockSync)
     }
-    onLoadFailed: {
+    onLoadFailed: function(error) {
+      const isMissing = (error === FileViewError.FileNotFound)
+      if (!isMissing) {
+        // Existing file could not be read (permission/IO error): preserve it
+        // on disk and pause writes until a clean reload succeeds.
+        root.dockBarConfigLoadFailed = true
+        if (!root.dockBarConfigLoaded) {
+          root.dockBarConfig = ConfigStore.defaults()
+          root.dockBarConfigLoaded = true
+        }
+        return
+      }
+      root.dockBarConfigLoadFailed = false
       root.dockBarConfig = ConfigStore.defaults()
       root.dockBarConfigLoaded = true
       Qt.callLater(root.maybeSeedSettingsWidget)
@@ -1253,8 +1281,7 @@ Item {
     var nextCfg = ConfigStore.withPatch(root.dockBarConfig, {
       desktopAppsOrder: Array.isArray(orderIds) ? orderIds : []
     })
-    root.dockBarConfig = nextCfg
-    dockBarConfigFile.setText(ConfigStore.serialize(nextCfg))
+    root.persistDockBarConfig(nextCfg)
   }
 
   function setSyncedHover(screenName, revealed) {
@@ -2137,16 +2164,14 @@ Item {
         }
       }
       var nextAssigned = ConfigStore.assignWidgetToIsland(root.dockBarConfig, stableKey, targetIslandId, targetIdx)
-      root.dockBarConfig = nextAssigned
-      dockBarConfigFile.setText(ConfigStore.serialize(nextAssigned))
+      root.persistDockBarConfig(nextAssigned)
       return
     }
 
     if (fromIsIsland) {
       // Returning a widget from an extra island back to Main (or into tray).
       var nextUnassigned = ConfigStore.assignWidgetToIsland(root.dockBarConfig, stableKey, "main")
-      root.dockBarConfig = nextUnassigned
-      dockBarConfigFile.setText(ConfigStore.serialize(nextUnassigned))
+      root.persistDockBarConfig(nextUnassigned)
     }
 
     var shellFrom = findShellLocation(move.key)
@@ -2238,8 +2263,7 @@ Item {
       var stableKey = root.stableWidgetIdForKey(removal.key)
       var cleaned = ConfigStore.assignWidgetToIsland(root.dockBarConfig, stableKey, "main")
       cleaned = ConfigStore.assignWidgetToIsland(cleaned, removal.key, "main")
-      root.dockBarConfig = cleaned
-      dockBarConfigFile.setText(ConfigStore.serialize(cleaned))
+      root.persistDockBarConfig(cleaned)
     }
     var loc = findShellLocation(removal.key)
     if (!loc) return
@@ -2694,9 +2718,26 @@ Item {
     barAppGrid.toggle()
   }
 
+  readonly property bool searchOverlayOpened: barSearchOverlay.opened
+  readonly property bool appGridOpened: barAppGrid.opened
+  readonly property string searchOverlayAnchorScreen: barSearchOverlay.activeAnchorScreenName
+
   function toggleSearchOverlay() {
     if (barAppGrid.opened) barAppGrid.close()
     barSearchOverlay.toggle()
+  }
+
+  function openSearchOverlayAt(anchor, initialQuery) {
+    if (barAppGrid.opened) barAppGrid.close()
+    barSearchOverlay.open(anchor, initialQuery)
+  }
+
+  function appendSearchOverlayInput(chunk) {
+    barSearchOverlay.appendPendingInput(chunk)
+  }
+
+  function backspaceSearchOverlayInput() {
+    barSearchOverlay.backspacePendingInput()
   }
 
   function previewIsland(islandId) {
@@ -2891,6 +2932,7 @@ Item {
   BarSearchOverlay {
     id: barSearchOverlay
     bar: root
+    onAppLaunched: desktopAppScreen.noteExternalLaunch()
   }
 
   DesktopAppScreen {

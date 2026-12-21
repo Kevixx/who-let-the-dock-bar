@@ -87,6 +87,16 @@ Item {
     expect(vHeight === 3 * root.metrics.cellHeight, "expected vertical content height for 3 rows")
     expect(rep.itemAt(0).x === 0 && rep.itemAt(0).y === 2 * root.metrics.cellHeight, "expected a1 at row 2 col 0 in vertical mode")
 
+    // Enabling the wallpaper grid search trigger pill reserves centered non-overlapping top space
+    // and respects desktopAppsSearchTopOffsetPercent.
+    const yBeforeSearch = root.metrics.gridOffsetY
+    root.cfg = ConfigStore.withPatch(root.cfg, { desktopAppsSearchEnabled: true, desktopAppsSearchTopOffsetPercent: 12.0 })
+    expect(root.metrics.searchEnabled === true, "expected searchEnabled true")
+    expect(root.metrics.searchBarWidth >= 180, "expected positive searchBarWidth")
+    expect(root.metrics.searchBarY === Math.round(root.height * 0.12), "expected searchBarY to follow top offset")
+    expect(root.metrics.gridOffsetY > yBeforeSearch, "expected gridOffsetY to shift below search pill")
+    expect(root.metrics.gridOffsetY >= root.metrics.searchBarY + root.metrics.searchBarHeight + root.metrics.searchBarGap, "expected zero overlap between search pill and grid")
+
     console.log("PASS: test-desktop-grid.qml")
     Qt.quit()
   }

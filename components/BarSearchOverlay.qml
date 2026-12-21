@@ -31,11 +31,21 @@ Item {
   }
 
   property bool opened: false
+  property var anchorRect: null
   property string queryText: ""
   property int selectedIndex: 0
   property var results: []
   property var configuredHiddenEntryIds: ({})
   property string copiedFeedback: ""
+
+  signal appLaunched()
+
+  readonly property bool anchoredToGrid: anchorRect !== null
+    && Number(anchorRect.width) > 0
+    && Number(anchorRect.height) > 0
+  readonly property string activeAnchorScreenName: opened && anchoredToGrid
+    ? String(anchorRect.screenName || "")
+    : ""
 
   // Live Omarchy menu & settings index (watched directly from Omarchy's JSONC files).
   readonly property string homeDir: Quickshell.env("HOME") || ""
@@ -58,15 +68,31 @@ Item {
 
   readonly property int maxVisibleRows: 7
   readonly property int rowHeight: Math.max(Style.space(48), Math.round(Style.space(52)))
-  readonly property int inputHeight: Math.max(Style.space(52), Math.round(Style.space(56)))
+  readonly property int inputHeight: anchoredToGrid
+    ? Math.max(Style.space(40), Math.min(Style.space(56), Math.round(Number(anchorRect.height) || Style.space(48))))
+    : Math.max(Style.space(52), Math.round(Style.space(56)))
   readonly property int footerHeight: Math.max(Style.space(28), Math.round(Style.space(30)))
   readonly property int borderWidth: Math.max(1, Style.space(2))
-  readonly property int cardWidth: Math.min(Math.max(Style.space(360), panel.width - Style.space(64)), Style.space(620))
+  readonly property int baseCardWidth: Math.min(Math.max(Style.space(360), panel.width - Style.space(64)), Style.space(620))
+  readonly property int cardWidth: anchoredToGrid
+    ? Math.min(panel.width - Style.space(32), Math.max(baseCardWidth, Math.round(Number(anchorRect.width) || 0)))
+    : baseCardWidth
   readonly property int listHeight: Math.min(root.results.length, root.maxVisibleRows) * root.rowHeight
   readonly property int cardHeight: root.inputHeight
     + (root.results.length > 0 ? (Style.space(1) + root.listHeight + Style.space(8)) : Style.space(4))
     + root.footerHeight
     + root.borderWidth * 2
+  readonly property int cardX: {
+    if (!anchoredToGrid) return Math.round((panel.width - cardWidth) / 2)
+    const center = Number(anchorRect.x || 0) + Number(anchorRect.width || 0) / 2
+    const desired = Math.round(center - cardWidth / 2)
+    return Math.max(Style.space(16), Math.min(panel.width - cardWidth - Style.space(16), desired))
+  }
+  readonly property int cardY: {
+    if (!anchoredToGrid) return Math.round(Math.max(Style.space(56), panel.height * 0.16))
+    const desired = Math.round(Number(anchorRect.y || 0))
+    return Math.max(Style.space(12), Math.min(panel.height - cardHeight - Style.space(12), desired))
+  }
 
   readonly property var leadItem: root.results.length > 0 ? root.results[0] : null
   readonly property string leadGlyph: {
@@ -267,26 +293,31 @@ Item {
       return
     }
     if (item.kind === "app") {
+      root.appLaunched()
       root.close()
       root.launchApp(item.entry)
       return
     }
     if (item.kind === "setting") {
+      root.appLaunched()
       root.close()
       root.openOmarchySetting(item)
       return
     }
     if (item.kind === "terminal") {
+      root.appLaunched()
       root.close()
       root.runInTerminal(item.command)
       return
     }
     if (item.kind === "url") {
+      root.appLaunched()
       root.close()
       root.openInBrowser(item.url)
       return
     }
     if (item.kind === "web") {
+      root.appLaunched()
       root.close()
       root.launchWebAction(item)
     }
@@ -295,6 +326,7 @@ Item {
   function runQueryInTerminalDirectly() {
     const parsed = SearchEngine.parseTerminalCommand(root.queryText)
     const cmd = parsed ? parsed.command : String(root.queryText || "").trim()
+    root.appLaunched()
     root.close()
     root.runInTerminal(cmd)
   }
@@ -302,11 +334,12 @@ Item {
   function searchWebDirectly() {
     const action = SearchEngine.buildBrowserSearchItem(root.queryText, browserProbe.browserSearch)
     if (!action) return
+    root.appLaunched()
     root.close()
     root.launchWebAction(action)
   }
 
-  function open() {
+  function open(anchor, initialQuery) {
     if (root.bar && typeof root.bar.clearTooltip === "function") root.bar.clearTooltip()
     if (root.bar && root.bar.activePopout) {
       if ("close" in root.bar.activePopout) root.bar.activePopout.close()
@@ -314,7 +347,11 @@ Item {
     }
     copiedCloseTimer.stop()
     root.copiedFeedback = ""
-    root.queryText = ""
+    root.anchorRect = (anchor && typeof anchor === "object" && Number(anchor.width) > 0 && Number(anchor.height) > 0)
+      ? anchor
+      : null
+    const seed = typeof initialQuery === "string" ? initialQuery : ""
+    root.queryText = seed
     root.selectedIndex = 0
     if (root.defaultMenuItems.length === 0) defaultMenuFile.reload()
     if (root.settingsIndex.length === 0) root.rebuildSettingsIndex()
@@ -325,10 +362,32 @@ Item {
     root.opened = true
     Qt.callLater(function() {
       if (root.opened) {
-        searchField.text = ""
+        if (searchField.text !== root.queryText) searchField.text = root.queryText
+        searchField.cursorPosition = searchField.text.length
         searchField.forceActiveFocus()
       }
     })
+  }
+
+  // Forward rapid keystrokes captured by DesktopAppScreen during the few
+  // milliseconds before OverlayWindow finishes mapping and takes activeFocus.
+  function appendPendingInput(chunk) {
+    if (!root.opened || searchField.activeFocus) return
+    const text = String(chunk || "")
+    if (!text || /[\x00-\x1f\x7f]/.test(text)) return
+    const next = root.queryText + text
+    root.setQuery(next)
+    if (searchField.text !== next) searchField.text = next
+    searchField.cursorPosition = searchField.text.length
+  }
+
+  function backspacePendingInput() {
+    if (!root.opened || searchField.activeFocus) return
+    if (root.queryText.length === 0) return
+    const next = root.queryText.slice(0, -1)
+    root.setQuery(next)
+    if (searchField.text !== next) searchField.text = next
+    searchField.cursorPosition = searchField.text.length
   }
 
   function close() {
@@ -339,7 +398,7 @@ Item {
 
   function toggle() {
     if (root.opened) root.close()
-    else root.open()
+    else root.open(null, "")
   }
 
   Timer {
@@ -418,7 +477,7 @@ Item {
     Rectangle {
       anchors.fill: parent
       color: Commons.Color.menu.scrim
-      opacity: panel.contentRevealed && root.opened ? 0.55 : 0
+      opacity: panel.contentRevealed && root.opened ? (root.anchoredToGrid ? 0.34 : 0.55) : 0
 
       Behavior on opacity {
         NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
@@ -435,14 +494,15 @@ Item {
       id: card
       width: root.cardWidth
       height: root.cardHeight
-      x: Math.round((parent.width - width) / 2)
-      y: Math.round(Math.max(Style.space(56), parent.height * 0.16))
+      x: root.cardX
+      y: root.cardY
       radius: Style.cornerRadius > 0 ? Style.cornerRadius : Style.space(10)
       color: Commons.Color.menu.background
       borderSpec: Border.surfaceSpec("menu", "border", Commons.Color.menu.border, root.borderWidth)
+      transformOrigin: root.anchoredToGrid ? Item.Top : Item.Center
 
       opacity: panel.contentRevealed && root.opened ? 1 : 0
-      scale: panel.contentRevealed && root.opened ? 1 : 0.97
+      scale: panel.contentRevealed && root.opened ? 1 : (root.anchoredToGrid ? 0.985 : 0.97)
 
       Behavior on opacity {
         NumberAnimation { duration: Style.duration(150); easing.type: Easing.OutCubic }

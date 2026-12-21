@@ -355,3 +355,28 @@ test("parseHyprlandBindsJson and findLiveBindingConflict detect live keysym, key
   assert.equal(ShortcutHelper.detectToggleBinding(s2.content), "");
   assert.equal(ShortcutHelper.detectSearchBinding(s2.content), "SHIFT + SUPER + SPACE");
 });
+
+test("conflictOwnerKey and isConflictConfirmed re-prompt whenever the live conflict owner changes", () => {
+  const initial = { combo: "SUPER + K", sig: "64:K", actions: ["Keybindings"], summary: "Keybindings", isExternal: true };
+  const sameOwner = { combo: "SUPER + K", sig: "64:K", actions: ["Keybindings"], summary: "Keybindings", isExternal: true };
+  const differentOwner = { combo: "SUPER + K", sig: "64:K", actions: ["Launcher"], summary: "Launcher", isExternal: true };
+  const addedOwner = { combo: "SUPER + K", sig: "64:K", actions: ["Keybindings", "Clipboard"], summary: "Keybindings / Clipboard", isExternal: true };
+  const multiA = { combo: "SUPER + K", sig: "64:K", actions: ["Clipboard", "Keybindings"], summary: "Clipboard / Keybindings", isExternal: true };
+  const otherChord = { combo: "SUPER + F", sig: "64:F", actions: ["Keybindings"], summary: "Keybindings", isExternal: true };
+
+  // Free chord always proceeds; unconfirmed conflict always prompts.
+  assert.equal(ShortcutHelper.isConflictConfirmed(null, null), true);
+  assert.equal(ShortcutHelper.isConflictConfirmed(null, initial), true);
+  assert.equal(ShortcutHelper.isConflictConfirmed(initial, null), false);
+
+  // Exact same owner set (even if returned in a different order) stays confirmed.
+  assert.equal(ShortcutHelper.isConflictConfirmed(sameOwner, initial), true);
+  assert.equal(ShortcutHelper.isConflictConfirmed(multiA, addedOwner), true);
+  assert.equal(ShortcutHelper.conflictOwnerKey(multiA), ShortcutHelper.conflictOwnerKey(addedOwner));
+
+  // Owner replacement, additional binding appearing on the same chord, or chord mismatch MUST re-prompt.
+  assert.equal(ShortcutHelper.isConflictConfirmed(differentOwner, initial), false);
+  assert.equal(ShortcutHelper.isConflictConfirmed(addedOwner, initial), false);
+  assert.equal(ShortcutHelper.isConflictConfirmed(initial, addedOwner), false);
+  assert.equal(ShortcutHelper.isConflictConfirmed(otherChord, initial), false);
+});

@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
@@ -9,6 +10,7 @@ import "../lib/AppSearch.js" as AppSearch
 import "../lib/ConfigStore.js" as ConfigStore
 import "../lib/DesktopGridLogic.js" as DesktopGridLogic
 import "../lib/DockLogic.js" as DockLogic
+import "../lib/SearchEngine.js" as SearchEngine
 
 // Phone-style app screen rendered directly on the desktop wallpaper (WlrLayer.Bottom),
 // sitting cleanly behind all application windows and behind the Nav Bar.
@@ -34,6 +36,19 @@ Item {
   property var uninstallApp: null
   property var overlayScreen: null
   property point menuPoint: Qt.point(0, 0)
+  property bool launchCooldownActive: false
+
+  Timer {
+    id: launchCooldownTimer
+    interval: 1200
+    repeat: false
+    onTriggered: root.launchCooldownActive = false
+  }
+
+  function noteExternalLaunch() {
+    root.launchCooldownActive = true
+    launchCooldownTimer.restart()
+  }
 
   readonly property string homeDir: Quickshell.env("HOME") || ""
   readonly property string shellConfigPath: homeDir ? (homeDir + "/.config/omarchy/shell.json") : ""
@@ -145,6 +160,7 @@ Item {
 
   function launchEntry(entry) {
     if (!entry) return
+    root.noteExternalLaunch()
     const dock = root.primaryDock
     if (dock && typeof dock.launchEntry === "function") {
       dock.launchEntry(entry)
@@ -333,7 +349,12 @@ Item {
         color: "transparent"
         WlrLayershell.namespace: "omarchy-desktop-apps"
         WlrLayershell.layer: WlrLayer.Bottom
-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        // When the grid search bar is enabled, keep WlrKeyboardFocus.OnDemand so
+        // normal windows never lose focus while clicking the desktop or landing
+        // on an empty workspace lets typing immediately launch multifunctional search.
+        WlrLayershell.keyboardFocus: !panel.searchEnabled || panel.panelDragging || root.menuApp !== null || root.uninstallApp !== null
+          ? WlrKeyboardFocus.None
+          : (panel.typeFocusPriming ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.OnDemand)
         exclusionMode: ExclusionMode.Ignore
 
         anchors {
@@ -343,6 +364,27 @@ Item {
           right: true
         }
 
+        readonly property bool searchEnabled: !!(root.cfg && root.cfg.desktopAppsSearchEnabled)
+        readonly property bool overlayAnchoredHere: !!(root.bar && root.bar.searchOverlayAnchorScreen === targetScreenName)
+        readonly property var monitor: panel.resolvedScreen ? Hyprland.monitorFor(panel.resolvedScreen) : null
+        readonly property var workspace: monitor ? monitor.activeWorkspace : null
+        readonly property int workspaceId: workspace ? workspace.id : -1
+        readonly property bool specialOpen: !!(monitor && monitor.lastIpcObject && monitor.lastIpcObject.specialWorkspace && Number(monitor.lastIpcObject.specialWorkspace.id || 0) !== 0)
+        readonly property bool workspaceOccupied: {
+          if (workspaceId < 0) return true
+          const toplevels = Hyprland.toplevels ? Hyprland.toplevels.values : []
+          for (let i = 0; i < toplevels.length; i++) {
+            if (toplevels[i] && toplevels[i].workspace && toplevels[i].workspace.id === workspaceId) return true
+          }
+          return false
+        }
+        readonly property bool monitorFocused: !!(monitor && Hyprland.focusedMonitor && monitor.name === Hyprland.focusedMonitor.name)
+        readonly property bool anyModalOpen: !!(root.menuApp || root.uninstallApp || (root.bar && (root.bar.searchOverlayOpened || root.bar.appGridOpened || root.bar.activePopout !== null)))
+        readonly property bool emptyDesktopFocused: panel.searchEnabled && panel.visible
+          && !panel.panelDragging && !panel.anyModalOpen && !root.launchCooldownActive
+          && panel.monitorFocused && panel.workspaceId >= 0 && !panel.workspaceOccupied && !panel.specialOpen
+        property bool typeFocusPriming: false
+
         readonly property string scrollDirection: root.cfg ? root.cfg.desktopAppsScrollDirection : "horizontal"
         readonly property bool isVertical: scrollDirection === "vertical"
         readonly property string tileStyle: root.cfg ? root.cfg.desktopAppsTileStyle : "clean"
@@ -350,6 +392,43 @@ Item {
         readonly property int totalApps: root.liveOrder.length
         readonly property int pageCount: DesktopGridLogic.computePageCount(totalApps, metrics.columns, metrics.rows)
         readonly property int verticalContentHeight: DesktopGridLogic.computeVerticalContentHeight(totalApps, metrics)
+        // In vertical scroll mode, pad inside the full-height Flickable canvas
+        // instead of clipping below the search pill so scrolling icons glide
+        // cleanly past the floating search bar without being sliced mid-screen.
+        readonly property int verticalTopPad: isVertical ? metrics.gridOffsetY : 0
+        readonly property int verticalBottomPad: isVertical
+          ? Math.max(metrics.marginBottom, Math.max(0, panel.height - (metrics.gridOffsetY + metrics.gridHeight)))
+          : 0
+
+        function openSearchFromGrid(initialQuery) {
+          if (!root.bar) return
+          const anchor = searchPill.visible ? ({
+            screenName: panel.targetScreenName,
+            x: searchPill.x,
+            y: searchPill.y,
+            width: searchPill.width,
+            height: searchPill.height
+          }) : null
+          if (typeof root.bar.openSearchOverlayAt === "function") {
+            root.bar.openSearchOverlayAt(anchor, initialQuery || "")
+          } else if (typeof root.bar.toggleSearchOverlay === "function") {
+            root.bar.toggleSearchOverlay()
+          }
+        }
+
+        function cancelTypeFocusPrime() {
+          emptyDesktopSettleTimer.stop()
+          typeFocusPrimeTimer.stop()
+          panel.typeFocusPriming = false
+        }
+
+        onEmptyDesktopFocusedChanged: {
+          if (panel.emptyDesktopFocused) {
+            emptyDesktopSettleTimer.restart()
+          } else {
+            panel.cancelTypeFocusPrime()
+          }
+        }
 
         property int currentPage: 0
         property bool animateSlots: false
@@ -397,7 +476,12 @@ Item {
           // Check whether the user is holding near a scroll/page-turn edge.
           const edgeZone = Math.max(Style.space(44), Math.round(panel.metrics.cellWidth * 0.45))
           const dir = DesktopGridLogic.edgeAutoScrollDirection(
-            localX, localY, panel.metrics.gridWidth, panel.metrics.gridHeight, panel.scrollDirection, edgeZone
+            localX,
+            panel.isVertical ? screenPt.y : localY,
+            panel.metrics.gridWidth,
+            panel.isVertical ? panel.height : panel.metrics.gridHeight,
+            panel.scrollDirection,
+            edgeZone
           )
           const canMoveEdge = panel.isVertical
             ? ((dir < 0 && flick.contentY > 0) || (dir > 0 && flick.contentY < Math.max(0, flick.contentHeight - flick.height)))
@@ -462,7 +546,10 @@ Item {
         }
 
         Component.onCompleted: {
-          Qt.callLater(function() { panel.animateSlots = true })
+          Qt.callLater(function() {
+            panel.animateSlots = true
+            if (panel.emptyDesktopFocused) emptyDesktopSettleTimer.restart()
+          })
         }
 
         Timer {
@@ -475,6 +562,30 @@ Item {
           id: scrollRevealTimer
           interval: 900
           repeat: false
+        }
+
+        // Brief settle + 60 ms Exclusive -> OnDemand prime when landing on an
+        // empty workspace so typing immediately reaches the desktop layer without
+        // requiring a click first, while never blocking other windows or overlays.
+        Timer {
+          id: emptyDesktopSettleTimer
+          interval: 60
+          repeat: false
+          onTriggered: {
+            if (!panel.emptyDesktopFocused) return
+            panel.typeFocusPriming = true
+            typeFocusPrimeTimer.restart()
+            Qt.callLater(function() {
+              if (panel.emptyDesktopFocused) typeCatcher.forceActiveFocus()
+            })
+          }
+        }
+
+        Timer {
+          id: typeFocusPrimeTimer
+          interval: 60
+          repeat: false
+          onTriggered: panel.typeFocusPriming = false
         }
 
         Timer {
@@ -532,6 +643,54 @@ Item {
           id: panelRoot
           anchors.fill: parent
 
+          // Keyboard catcher on the wallpaper app screen: typing any printable
+          // character opens BarSearchOverlay directly over the search pill with
+          // that text pre-filled and hands off rapid follow-up keystrokes.
+          Item {
+            id: typeCatcher
+            anchors.fill: parent
+            focus: panel.searchEnabled
+
+            Keys.onPressed: function(event) {
+              if (!panel.searchEnabled || panel.panelDragging || root.menuApp !== null || root.uninstallApp !== null) return
+              const overlayOpen = !!(root.bar && root.bar.searchOverlayOpened)
+              if (overlayOpen) {
+                if (event.key === Qt.Key_Backspace) {
+                  if (root.bar && typeof root.bar.backspaceSearchOverlayInput === "function") {
+                    root.bar.backspaceSearchOverlayInput()
+                    event.accepted = true
+                  }
+                  return
+                }
+                const hasMod = !!(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+                if (!hasMod && event.text && event.text.length > 0 && !/[\x00-\x1f\x7f]/.test(event.text)) {
+                  if (root.bar && typeof root.bar.appendSearchOverlayInput === "function") {
+                    root.bar.appendSearchOverlayInput(event.text)
+                    event.accepted = true
+                  }
+                }
+                return
+              }
+              const hasForbiddenMod = !!(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+              const ch = SearchEngine.extractTypeToSearchText(event.text, hasForbiddenMod)
+              if (!ch) return
+              event.accepted = true
+              panel.openSearchFromGrid(ch)
+            }
+          }
+
+          // Clicking empty wallpaper space focuses typeCatcher so typing starts
+          // searching immediately even on workspaces with floating windows.
+          MouseArea {
+            anchors.fill: parent
+            enabled: panel.searchEnabled
+            acceptedButtons: Qt.LeftButton
+            onPressed: function(mouse) {
+              typeCatcher.forceActiveFocus()
+              mouse.accepted = false
+            }
+          }
+
           // Wheel / touchpad scroll anywhere on the wallpaper flips pages (horizontal)
           // or scrolls smoothly (vertical).
           WheelHandler {
@@ -563,20 +722,98 @@ Item {
             }
           }
 
+          // --- Multifunctional Search Trigger Pill ---
+          // Lightweight read-only pill on WlrLayer.Bottom; clicking expands the
+          // single BarSearchOverlay directly over this pill's exact coordinates.
+          Rectangle {
+            id: searchPill
+            visible: panel.searchEnabled && panel.metrics.searchBarWidth > 0 && panel.metrics.searchBarHeight > 0
+            x: panel.metrics.searchBarX
+            y: panel.metrics.searchBarY
+            width: panel.metrics.searchBarWidth
+            height: panel.metrics.searchBarHeight
+            radius: Math.round(height / 2)
+            z: 25
+            opacity: panel.overlayAnchoredHere ? 0 : 1
+            color: Util.alpha(
+              Commons.Color.menu.background,
+              searchPillMouse.containsMouse ? 0.82 : 0.68
+            )
+            border.width: 1
+            border.color: searchPillMouse.containsMouse
+              ? Util.alpha(Commons.Color.accent, 0.72)
+              : Util.alpha("#FFFFFF", 0.18)
+
+            Behavior on opacity {
+              NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic }
+            }
+            Behavior on color {
+              ColorAnimation { duration: Style.duration(140) }
+            }
+            Behavior on border.color {
+              ColorAnimation { duration: Style.duration(140) }
+            }
+
+            Text {
+              id: searchGlyph
+              anchors.left: parent.left
+              anchors.leftMargin: Style.space(14)
+              anchors.verticalCenter: parent.verticalCenter
+              text: "󰍉"
+              textFormat: Text.PlainText
+              color: searchPillMouse.containsMouse
+                ? Commons.Color.accent
+                : Util.alpha(Commons.Color.popups.text, 0.80)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body + Style.space(2)
+            }
+
+            Text {
+              anchors.left: searchGlyph.right
+              anchors.leftMargin: Style.space(10)
+              anchors.right: parent.right
+              anchors.rightMargin: Style.space(14)
+              anchors.verticalCenter: parent.verticalCenter
+              text: strings.t("searchOverlayPlaceholder")
+              textFormat: Text.PlainText
+              elide: Text.ElideRight
+              color: Util.alpha(Commons.Color.popups.text, searchPillMouse.containsMouse ? 0.78 : 0.56)
+              font.family: Style.font.menuFamily
+              font.pixelSize: Style.font.body
+            }
+
+            MouseArea {
+              id: searchPillMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              acceptedButtons: Qt.LeftButton | Qt.RightButton
+              cursorShape: Qt.PointingHandCursor
+              onClicked: function(mouse) {
+                if (mouse.button === Qt.RightButton) {
+                  if (root.bar && typeof root.bar.openSettings === "function") root.bar.openSettings()
+                  return
+                }
+                panel.openSearchFromGrid("")
+              }
+            }
+          }
+
           // --- Main Grid Viewport ---
           Item {
             id: viewport
             x: panel.metrics.gridOffsetX
-            y: panel.metrics.gridOffsetY
+            y: panel.isVertical ? 0 : panel.metrics.gridOffsetY
             width: panel.metrics.gridWidth
-            height: panel.metrics.gridHeight
+            height: panel.isVertical ? panelRoot.height : panel.metrics.gridHeight
 
             Flickable {
               id: flick
               anchors.fill: parent
               clip: true
               contentWidth: panel.isVertical ? width : Math.max(width, panel.pageCount * width)
-              contentHeight: panel.isVertical ? panel.verticalContentHeight : height
+              contentHeight: panel.isVertical
+                ? (panel.verticalTopPad + panel.verticalContentHeight + panel.verticalBottomPad)
+                : height
               flickableDirection: panel.isVertical ? Flickable.VerticalFlick : Flickable.HorizontalFlick
               boundsBehavior: panel.isVertical ? Flickable.StopAtBounds : Flickable.DragOverBounds
               interactive: !panel.panelDragging && !verticalScrollMouse.dragging
@@ -617,6 +854,16 @@ Item {
                 width: flick.contentWidth
                 height: flick.contentHeight
 
+                MouseArea {
+                  anchors.fill: parent
+                  enabled: panel.searchEnabled
+                  acceptedButtons: Qt.LeftButton
+                  onPressed: function(mouse) {
+                    typeCatcher.forceActiveFocus()
+                    mouse.accepted = false
+                  }
+                }
+
                 Repeater {
                   model: root.installedApps
 
@@ -636,7 +883,7 @@ Item {
                     readonly property string iconSource: root.iconSourceFor(modelData.entry)
 
                     x: pos.x
-                    y: pos.y
+                    y: panel.verticalTopPad + pos.y
                     width: panel.metrics.cellWidth
                     height: panel.metrics.cellHeight
 
@@ -882,8 +1129,8 @@ Item {
 
             visible: panel.isVertical && geom.scrollable && !panel.panelDragging
             width: Style.space(20)
-            height: viewport.height
-            y: viewport.y
+            y: Math.max(Style.space(14), panel.metrics.marginTop)
+            height: Math.max(Style.space(48), panelRoot.height - y - Math.max(Style.space(14), panel.metrics.marginBottom))
             anchors.right: panelRoot.right
             anchors.rightMargin: 0
             z: 20

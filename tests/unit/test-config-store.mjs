@@ -1408,6 +1408,8 @@ test("search bar config defaults, normalization, island assignment & deletion fa
 test("wallpaper app screen config defaults, normalization, clamping, and order sanitization", () => {
   const def = ConfigStore.defaults();
   assert.equal(def.desktopAppsEnabled, false);
+  assert.equal(def.desktopAppsSearchEnabled, false);
+  assert.equal(def.desktopAppsSearchTopOffsetPercent, 3.5);
   assert.equal(def.desktopAppsScrollDirection, "horizontal");
   assert.equal(def.desktopAppsTileStyle, "clean");
   assert.equal(def.desktopAppsColumns, 6);
@@ -1419,6 +1421,8 @@ test("wallpaper app screen config defaults, normalization, clamping, and order s
 
   const norm = ConfigStore.normalize({
     desktopAppsEnabled: true,
+    desktopAppsSearchEnabled: true,
+    desktopAppsSearchTopOffsetPercent: 12.345,
     desktopAppsScrollDirection: "vertical",
     desktopAppsTileStyle: "iconOnly",
     desktopAppsColumns: 99,
@@ -1433,6 +1437,8 @@ test("wallpaper app screen config defaults, normalization, clamping, and order s
     desktopAppsOrder: ["Brave.desktop", "kitty", "brave", "bad\nname", ""]
   });
   assert.equal(norm.desktopAppsEnabled, true);
+  assert.equal(norm.desktopAppsSearchEnabled, true);
+  assert.equal(norm.desktopAppsSearchTopOffsetPercent, 12.35);
   assert.equal(norm.desktopAppsScrollDirection, "vertical");
   assert.equal(norm.desktopAppsTileStyle, "iconOnly");
   assert.equal(norm.desktopAppsColumns, 16);
@@ -1452,4 +1458,69 @@ test("wallpaper app screen config defaults, normalization, clamping, and order s
   });
   assert.equal(fallback.desktopAppsScrollDirection, "horizontal");
   assert.equal(fallback.desktopAppsTileStyle, "clean");
+});
+
+test("parseJsonResult reports load errors cleanly and serialize always stays within MAX_CONFIG_CHARS", () => {
+  // Structured error reporting distinguishes valid configs from empty, malformed, oversized, and non-object inputs.
+  assert.equal(ConfigStore.parseJsonResult("").ok, false);
+  assert.equal(ConfigStore.parseJsonResult("").error, "empty");
+  assert.equal(ConfigStore.parseJsonResult("{broken").ok, false);
+  assert.equal(ConfigStore.parseJsonResult("{broken").error, "parse_error");
+  assert.equal(ConfigStore.parseJsonResult("[]").ok, false);
+  assert.equal(ConfigStore.parseJsonResult("[]").error, "invalid_root");
+  assert.equal(ConfigStore.parseJsonResult("x".repeat(ConfigStore.MAX_CONFIG_CHARS + 1)).ok, false);
+  assert.equal(ConfigStore.parseJsonResult("x".repeat(ConfigStore.MAX_CONFIG_CHARS + 1)).error, "too_large");
+
+  // 512 maximum-length (160-char) app IDs must never serialize past MAX_CONFIG_CHARS.
+  const hugeOrder = [];
+  for (let i = 0; i < 512; i++) {
+    const suffix = "-" + String(i).padStart(4, "0");
+    hugeOrder.push("org.example.very.long.reverse.dns.application." + "a".repeat(160 - 46 - suffix.length) + suffix);
+  }
+  const withHugeOrder = ConfigStore.withPatch(ConfigStore.defaults(), {
+    visibilityMode: "timed",
+    desktopAppsEnabled: true,
+    desktopAppsOrder: hugeOrder
+  });
+  const serializedHuge = ConfigStore.serialize(withHugeOrder);
+  assert.ok(serializedHuge.length <= ConfigStore.MAX_CONFIG_CHARS, `Expected <= ${ConfigStore.MAX_CONFIG_CHARS}, got ${serializedHuge.length}`);
+  const parsedHuge = ConfigStore.parseJsonResult(serializedHuge);
+  assert.equal(parsedHuge.ok, true);
+  assert.equal(parsedHuge.config.visibilityMode, "timed");
+  assert.equal(parsedHuge.config.desktopAppsEnabled, true);
+  assert.ok(parsedHuge.config.desktopAppsOrder.length > 100);
+  assert.equal(parsedHuge.config.desktopAppsOrder[0], hugeOrder[0]);
+
+  // Extreme stress test: 12 maxed-out islands (long image paths + 64 long widget keys each) + 512 long app IDs
+  // still serializes within MAX_CONFIG_CHARS and parses back with ok: true.
+  const hugeIslands = [];
+  for (let i = 0; i < ConfigStore.MAX_ISLANDS; i++) {
+    const widgets = [];
+    for (let w = 0; w < 64; w++) {
+      widgets.push(`island${i}.widget.${String(w).padStart(2, "0")}.` + "w".repeat(100));
+    }
+    hugeIslands.push({
+      id: `island-${i + 2}`,
+      name: `Island ${i + 2}`,
+      position: "top",
+      widgets,
+      displays: Array.from({ length: 16 }, (_, d) => `DP-${i}-${d}-${"x".repeat(48)}`),
+      style: {
+        backgroundColor: "#1E1E2E",
+        backgroundImage: "/home/user/" + "p".repeat(900) + `/${i}.png`,
+        borderStyle: "glow"
+      }
+    });
+  }
+  const extremeCfg = ConfigStore.withPatch(ConfigStore.defaults(), {
+    visibilityMode: "hover",
+    backgroundImage: "/home/user/" + "b".repeat(900) + "/main.png",
+    islands: hugeIslands,
+    desktopAppsOrder: hugeOrder
+  });
+  const serializedExtreme = ConfigStore.serialize(extremeCfg);
+  assert.ok(serializedExtreme.length <= ConfigStore.MAX_CONFIG_CHARS, `Expected <= ${ConfigStore.MAX_CONFIG_CHARS}, got ${serializedExtreme.length}`);
+  const parsedExtreme = ConfigStore.parseJsonResult(serializedExtreme);
+  assert.equal(parsedExtreme.ok, true);
+  assert.equal(parsedExtreme.config.visibilityMode, "hover");
 });

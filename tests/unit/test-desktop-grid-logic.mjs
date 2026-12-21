@@ -202,3 +202,51 @@ test("edgeAutoScrollDirection and pageFromContentX handle page turning and edge 
   assert.equal(DesktopGrid.pageFromContentX(9999, 1000, 3), 2);
   assert.equal(DesktopGrid.pageFromContentX(-200, 1000, 3), 0);
 });
+
+test("computeGridMetrics reserves centered search bar geometry with zero overlap", () => {
+  const withoutSearch = DesktopGrid.computeGridMetrics(1600, 1000, {
+    desktopAppsColumns: 6,
+    desktopAppsRows: 5,
+    desktopAppsSearchEnabled: false,
+    desktopAppsMarginTopPercent: 4,
+    desktopAppsMarginBottomPercent: 4,
+    desktopAppsMarginLeftPercent: 2,
+    desktopAppsMarginRightPercent: 2
+  });
+  assert.equal(withoutSearch.searchEnabled, false);
+  assert.equal(withoutSearch.searchBarHeight, 0);
+  assert.equal(withoutSearch.searchBarWidth, 0);
+
+  const withSearch = DesktopGrid.computeGridMetrics(1600, 1000, {
+    desktopAppsColumns: 6,
+    desktopAppsRows: 5,
+    desktopAppsSearchEnabled: true,
+    desktopAppsSearchTopOffsetPercent: 8.0,
+    desktopAppsMarginTopPercent: 4,
+    desktopAppsMarginBottomPercent: 4,
+    desktopAppsMarginLeftPercent: 2,
+    desktopAppsMarginRightPercent: 2
+  });
+  assert.equal(withSearch.searchEnabled, true);
+  assert.ok(withSearch.searchBarHeight >= 34 && withSearch.searchBarHeight <= 48);
+  assert.ok(withSearch.searchBarWidth >= 180 && withSearch.searchBarWidth <= withSearch.gridWidth);
+  // Search pill honors desktopAppsSearchTopOffsetPercent, stays horizontally centered,
+  // and keeps the resting app grid below it with zero overlap.
+  assert.equal(withSearch.searchBarY, 80);
+  assert.ok(withSearch.gridOffsetY >= withSearch.searchBarY + withSearch.searchBarHeight + withSearch.searchBarGap);
+  assert.ok(withSearch.gridOffsetY + withSearch.gridHeight <= withSearch.screenHeight - withSearch.marginBottom + 1);
+  const searchRightGap = withSearch.screenWidth - (withSearch.searchBarX + withSearch.searchBarWidth);
+  assert.ok(Math.abs(withSearch.searchBarX - searchRightGap) <= 1);
+
+  // Increasing top offset shifts the search pill further down smoothly.
+  const lowerSearch = DesktopGrid.computeGridMetrics(1600, 1000, {
+    desktopAppsColumns: 6,
+    desktopAppsRows: 5,
+    desktopAppsSearchEnabled: true,
+    desktopAppsSearchTopOffsetPercent: 18.0,
+    desktopAppsMarginTopPercent: 4,
+    desktopAppsMarginBottomPercent: 4
+  });
+  assert.equal(lowerSearch.searchBarY, 180);
+  assert.ok(lowerSearch.gridOffsetY > withSearch.gridOffsetY);
+});

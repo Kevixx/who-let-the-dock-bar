@@ -173,3 +173,21 @@ test("detectDirectUrl rejects unsafe schemes and buildResults ranks math, URLs, 
   assert.equal(bareTerm[0].kind, "terminal");
   assert.equal(bareTerm[0].command, "");
 });
+
+test("extractTypeToSearchText accepts printable search characters and ignores modifiers and control/whitespace keys", () => {
+  assert.equal(SearchEngine.extractTypeToSearchText("b", false), "b");
+  assert.equal(SearchEngine.extractTypeToSearchText("B", false), "B");
+  assert.equal(SearchEngine.extractTypeToSearchText("2", false), "2");
+  assert.equal(SearchEngine.extractTypeToSearchText(">", false), ">");
+  assert.equal(SearchEngine.extractTypeToSearchText("$", false), "$");
+  assert.equal(SearchEngine.extractTypeToSearchText("č", false), "č");
+
+  // Modifier chords (Ctrl/Alt/Meta), empty text (arrows/F-keys), whitespace, and control chars are ignored.
+  assert.equal(SearchEngine.extractTypeToSearchText("c", true), "");
+  assert.equal(SearchEngine.extractTypeToSearchText("", false), "");
+  assert.equal(SearchEngine.extractTypeToSearchText(" ", false), "");
+  assert.equal(SearchEngine.extractTypeToSearchText("\t", false), "");
+  assert.equal(SearchEngine.extractTypeToSearchText("\r", false), "");
+  assert.equal(SearchEngine.extractTypeToSearchText("\x1b", false), "");
+  assert.equal(SearchEngine.extractTypeToSearchText("\x7f", false), "");
+});
