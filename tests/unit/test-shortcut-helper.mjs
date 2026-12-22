@@ -520,3 +520,132 @@ test("desktop apps grid toggle shortcut coexists cleanly and deduplicates with g
   assert.equal(ShortcutHelper.detectSearchBinding(s7.content), "SUPER + SHIFT + SLASH");
   assert.equal(ShortcutHelper.detectToggleBinding(s7.content), "SUPER + SHIFT + SPACE");
 });
+
+test("inspectManagedBlock and repairManagedBlock detect and safely heal typos in bindings.lua without touching personal lines", () => {
+  const personalPrefix = [
+    '-- Personal comment mentioning who-let-the-dock-bar plugin',
+    'o.bind("SUPER + Q", "Browser", "/usr/bin/brave")',
+    'o.bind("SUPER + E", "Terminal", "/usr/bin/kitty")'
+  ].join("\n") + "\n";
+
+  // 1. Clean file with no block (and an unrelated prose comment mentioning the plugin) is healthy.
+  const noBlock = ShortcutHelper.inspectManagedBlock(personalPrefix);
+  assert.equal(noBlock.ok, true);
+  assert.equal(noBlock.status, "none");
+  assert.equal(noBlock.hasBlock, false);
+  assert.deepEqual(noBlock.issues, []);
+
+  // 2. Clean managed block produced by apply* helpers inspects as completely healthy.
+  const applied1 = ShortcutHelper.applyToggleBinding(personalPrefix, "SUPER + ALT + SPACE");
+  const applied2 = ShortcutHelper.applySearchToggleBinding(applied1.content, "SUPER + SHIFT + SLASH");
+  const cleanInsp = ShortcutHelper.inspectManagedBlock(applied2.content);
+  assert.equal(cleanInsp.ok, true);
+  assert.equal(cleanInsp.status, "ok");
+  assert.equal(cleanInsp.hasBlock, true);
+  assert.equal(cleanInsp.validCount, 2);
+  assert.deepEqual(cleanInsp.issues, []);
+  const savedGoodState = cleanInsp.validEntries;
+
+  // 3. Typo inside the managed block (typo'd command, typo'd hl.unbin, missing quote/paren, invalid mod).
+  const withTypos = [
+    personalPrefix.trimEnd(),
+    "",
+    "-- who-let-the-dock-bar:start",
+    'hl.unbin("SUPER + ALT + SPACE")',
+    'o.bind("SUPER + ALT + SPACE", "Toggle Bar", "omarchy togle bar")',
+    'hl.unbind("SUPER + SHIFT + SLASH")',
+    'o.bind("SUPER + SHIFT + SLASH", "Search Bar", "omarchy-shell io.github.kevixx.who-let-the-dock-bar search")',
+    'o.bind("SUPR + B", "Bad Mod", "omarchy toggle bar")',
+    "-- who-let-the-dock-bar:end",
+    ""
+  ].join("\n");
+
+  const typoInsp = ShortcutHelper.inspectManagedBlock(withTypos);
+  assert.equal(typoInsp.ok, false);
+  assert.equal(typoInsp.status, "malformed_lines");
+  assert.equal(typoInsp.canRepair, true);
+  assert.equal(typoInsp.validCount, 1);
+  assert.ok(typoInsp.issues.some((i) => i.reason === "unrecognized_line"));
+  assert.ok(typoInsp.issues.some((i) => i.reason === "unknown_command"));
+  assert.ok(typoInsp.issues.some((i) => i.reason === "invalid_combo"));
+
+  // Default repair keeps surviving valid bindings and strips malformed lines; personal bindings stay intact.
+  const repaired = ShortcutHelper.repairManagedBlock(withTypos);
+  assert.equal(repaired.ok, true);
+  assert.equal(repaired.changed, true);
+  assert.equal(repaired.restoredCount, 1);
+  assert.equal(ShortcutHelper.inspectManagedBlock(repaired.content).ok, true);
+  assert.equal(ShortcutHelper.detectSearchBinding(repaired.content), "SUPER + SHIFT + SLASH");
+  assert.equal(ShortcutHelper.detectToggleBinding(repaired.content), "");
+  assert.ok(repaired.content.includes('o.bind("SUPER + Q", "Browser", "/usr/bin/brave")'));
+  assert.ok(repaired.content.includes('o.bind("SUPER + E", "Terminal", "/usr/bin/kitty")'));
+
+  // Repair with lastGoodState restores both Toggle Bar and Search Bar cleanly.
+  const restored = ShortcutHelper.repairManagedBlock(withTypos, savedGoodState);
+  assert.equal(restored.ok, true);
+  assert.equal(restored.restoredCount, 2);
+  assert.equal(ShortcutHelper.inspectManagedBlock(restored.content).ok, true);
+  assert.equal(ShortcutHelper.detectToggleBinding(restored.content), "SUPER + ALT + SPACE");
+  assert.equal(ShortcutHelper.detectSearchBinding(restored.content), "SUPER + SHIFT + SLASH");
+
+  // 4. Orphan hl.unbind / missing hl.unbind mismatch inside the block is caught and repaired.
+  const mismatchedUnbind = [
+    personalPrefix.trimEnd(),
+    "",
+    "-- who-let-the-dock-bar:start",
+    'hl.unbind("SUPER + ALT + SPACE")',
+    'o.bind("SUPER + ALT + B", "Toggle Bar", "omarchy toggle bar")',
+    "-- who-let-the-dock-bar:end",
+    ""
+  ].join("\n");
+  const mismatchInsp = ShortcutHelper.inspectManagedBlock(mismatchedUnbind);
+  assert.equal(mismatchInsp.ok, false);
+  assert.equal(mismatchInsp.status, "malformed_lines");
+  assert.ok(mismatchInsp.issues.some((i) => i.reason === "orphan_unbind"));
+  assert.ok(mismatchInsp.issues.some((i) => i.reason === "missing_unbind"));
+  const fixedMismatch = ShortcutHelper.repairManagedBlock(mismatchedUnbind);
+  assert.equal(fixedMismatch.ok, true);
+  assert.equal(ShortcutHelper.inspectManagedBlock(fixedMismatch.content).ok, true);
+  assert.match(fixedMismatch.content, /hl\.unbind\("SUPER \+ ALT \+ B"\)\no\.bind\("SUPER \+ ALT \+ B"/);
+
+  // 5. Typo'd paired markers (-- who-let-the-dock-bar:strt ... :endd) refuse duplicate appends
+  // on normal apply AND can be cleanly repaired in place.
+  const typoMarkers = [
+    personalPrefix.trimEnd(),
+    "",
+    "-- who-let-the-dock-bar:strt",
+    'hl.unbind("SUPER + ALT + SPACE")',
+    'o.bind("SUPER + ALT + SPACE", "Toggle Bar", "omarchy toggle bar")',
+    "-- who-let-the-dock-bar:endd",
+    ""
+  ].join("\n");
+  const blockedApply = ShortcutHelper.applySearchToggleBinding(typoMarkers, "SUPER + SHIFT + SLASH");
+  assert.equal(blockedApply.ok, false);
+  assert.equal(blockedApply.error, "ambiguous_markers");
+
+  const markerInsp = ShortcutHelper.inspectManagedBlock(typoMarkers);
+  assert.equal(markerInsp.ok, false);
+  assert.equal(markerInsp.status, "broken_markers");
+  assert.equal(markerInsp.canRepair, true);
+  assert.equal(markerInsp.validCount, 1);
+  const fixedMarkers = ShortcutHelper.repairManagedBlock(typoMarkers);
+  assert.equal(fixedMarkers.ok, true);
+  assert.equal(ShortcutHelper.inspectManagedBlock(fixedMarkers.content).ok, true);
+  assert.equal(ShortcutHelper.detectToggleBinding(fixedMarkers.content), "SUPER + ALT + SPACE");
+
+  // 6. Unpaired single :start marker with personal lines after it MUST NOT auto-repair/delete.
+  const unclosed = [
+    personalPrefix.trimEnd(),
+    "-- who-let-the-dock-bar:start",
+    'o.bind("SUPER + T", "Personal App", "my-app")',
+    ""
+  ].join("\n");
+  const unclosedInsp = ShortcutHelper.inspectManagedBlock(unclosed);
+  assert.equal(unclosedInsp.ok, false);
+  assert.equal(unclosedInsp.status, "broken_markers");
+  assert.equal(unclosedInsp.canRepair, false);
+  const refusedRepair = ShortcutHelper.repairManagedBlock(unclosed);
+  assert.equal(refusedRepair.ok, false);
+  assert.equal(refusedRepair.error, "ambiguous_markers");
+  assert.equal(refusedRepair.content, unclosed);
+});

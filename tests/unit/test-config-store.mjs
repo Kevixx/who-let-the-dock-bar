@@ -1577,3 +1577,68 @@ test("parseJsonResult reports load errors cleanly and serializeResult rejects ov
   assert.equal(parsedCompact.config.islands[2].widgets.length, 64);
   assert.deepEqual(parsedCompact.config.desktopAppsOrder, compactCfg.desktopAppsOrder);
 });
+
+test("parseJsonResult reports sanitization diagnostics for manipulated JSON without false-positiving on clean or v1 configs", () => {
+  assert.equal(ConfigStore.BACKUP_FILENAME, "who-let-the-dock-bar.json.bak");
+
+  // Clean serialized v2 config (with extra island & style overrides) has zero sanitization warnings.
+  let clean = ConfigStore.withPatch(ConfigStore.defaults(), {
+    visibilityMode: "hover",
+    backgroundColor: "#1E1E2E",
+    borderStyle: "solid",
+    borderColor: "#89B4FA",
+    desktopAppsEnabled: true
+  });
+  const created = ConfigStore.createIsland(clean, "top");
+  clean = ConfigStore.patchIslandStyle(created.cfg, created.island.id, {
+    backgroundColor: "#4C1D24",
+    heightPercent: 4.5
+  });
+  const cleanSer = ConfigStore.serializeResult(clean);
+  assert.equal(cleanSer.ok, true);
+  const cleanParsed = ConfigStore.parseJsonResult(cleanSer.text);
+  assert.equal(cleanParsed.ok, true);
+  assert.equal(cleanParsed.sanitized, false);
+  assert.equal(cleanParsed.sanitizedCount, 0);
+  assert.deepEqual(cleanParsed.unknownKeys, []);
+
+  // Legacy v1 config migration does NOT trigger a manipulation warning.
+  const v1Parsed = ConfigStore.parseJsonResult(JSON.stringify({
+    version: 1,
+    height: 36,
+    offsetTop: 8,
+    cornerMode: "pill"
+  }));
+  assert.equal(v1Parsed.ok, true);
+  assert.equal(v1Parsed.sanitized, false);
+
+  // Manipulated JSON with unknown keys, out-of-range numbers, invalid enum, bad hex,
+  // unsafe traversal path, and invalid island override is clamped cleanly AND flagged.
+  const manipulated = ConfigStore.parseJsonResult(JSON.stringify({
+    version: 2,
+    visibilityMode: "teleport",
+    heightPercent: 999,
+    backgroundColor: "not-hex",
+    backgroundImage: "/home/user/../../etc/passwd",
+    typoOption: true,
+    mainStyle: {
+      borderStyle: "laser",
+      bogusStyleKey: 42
+    },
+    islands: [
+      { id: "island-2", position: "diagonal", offsetTopPercent: 250 },
+      { id: "!!!" }
+    ]
+  }));
+  assert.equal(manipulated.ok, true);
+  assert.equal(manipulated.sanitized, true);
+  assert.ok(manipulated.sanitizedCount >= 7, `Expected >= 7 sanitized issues, got ${manipulated.sanitizedCount}`);
+  assert.deepEqual(manipulated.unknownKeys, ["typoOption"]);
+  assert.equal(manipulated.config.visibilityMode, "manual");
+  assert.equal(manipulated.config.heightPercent, 40);
+  assert.equal(manipulated.config.backgroundColor, "");
+  assert.equal(manipulated.config.backgroundImage, "");
+  assert.equal(manipulated.config.islands.length, 1);
+  assert.equal(manipulated.config.islands[0].position, "top");
+  assert.equal(manipulated.config.islands[0].offsetTopPercent, 100);
+});

@@ -32,6 +32,7 @@ io.github.kevixx.who-let-the-dock-bar/
 │   ├── BarSearchOverlay.qml   # Multifunctional search launcher (apps, Omarchy settings, math, terminal, web)
 │   ├── BarSearchPill.qml      # Compact bar icon trigger for the search overlay
 │   ├── ColorPickerField.qml   # Swatches, #RRGGBB input & 2D HSV color picker
+│   ├── ConfigFilesPane.qml    # On-disk JSON/bindings paths, health status & safe recovery UI
 │   ├── DefaultBrowserProbe.qml# Live default browser & native search engine probe
 │   ├── DesktopAppScreen.qml   # Phone-style drag-to-reorder wallpaper app screen (WlrLayer.Bottom)
 │   ├── DockStrip.qml          # Scrollable embedded app dock, edge-fade mask & context menu

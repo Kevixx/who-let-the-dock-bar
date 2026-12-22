@@ -17,6 +17,14 @@ ColumnLayout {
   property string barPosition: "bottom"
   property var library: PresetStore.emptyLibrary()
   property bool loadFailed: false
+  property string loadErrorCode: ""
+  property bool usingBackup: false
+  property bool backupAvailable: false
+  property bool sanitized: false
+  property int droppedCount: 0
+  property bool sanitizedDismissed: false
+  property string presetsDisplayPath: "~/.config/omarchy/who-let-the-dock-bar-presets.json"
+  property string presetsAbsolutePath: ""
   property var lastUndoSnapshot: null
   property string statusText: ""
   property bool statusError: false
@@ -29,6 +37,16 @@ ColumnLayout {
   signal undoRequested()
   signal dismissUndoRequested()
   signal hoverIslandChanged(string islandId, bool hovered)
+  signal reloadPresetsRequested()
+  signal restorePresetsBackupRequested()
+  signal cleanSavePresetsRequested()
+  signal resetPresetsRequested()
+  signal dismissSanitizedRequested()
+  signal copyPathRequested(string absPath, string label)
+  signal openFilesSectionRequested()
+
+  property bool confirmingResetPresets: false
+  onLoadFailedChanged: if (!loadFailed) confirmingResetPresets = false
 
   property string draftName: ""
   property var selectedSaveCategories: PresetStore.CATEGORIES.slice()
@@ -777,24 +795,167 @@ ColumnLayout {
     foreground: Commons.Color.popups.text
   }
 
-  // --- Read-only File Error Banner ---
+  function presetsErrorLabel(code) {
+    if (code === "parse_error") return strings.t("files.err.parseError")
+    if (code === "invalid_root") return strings.t("files.err.invalidRoot")
+    if (code === "too_large") return strings.t("files.err.tooLarge").arg("256 KB")
+    if (code === "empty") return strings.t("files.err.empty")
+    if (code === "read_error") return strings.t("files.err.readError")
+    return strings.t("files.err.generic")
+  }
+
+  // --- Read-only File Error & Recovery Banner ---
   Rectangle {
     visible: root.loadFailed
     Layout.fillWidth: true
-    implicitHeight: loadErrText.implicitHeight + Style.space(16)
+    implicitHeight: loadErrCol.implicitHeight + Style.space(16)
     radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(6)) : Style.space(4)
     color: Util.alpha(Commons.Color.urgent, 0.14)
     border.width: 1
     border.color: Util.alpha(Commons.Color.urgent, 0.55)
 
-    PlainText {
-      id: loadErrText
+    ColumnLayout {
+      id: loadErrCol
       anchors.fill: parent
       anchors.margins: Style.space(8)
-      text: strings.t("presets.loadErrorBanner")
-      font.pixelSize: Style.font.caption
-      color: Commons.Color.urgent
-      wrapMode: Text.WordWrap
+      spacing: Style.space(6)
+
+      PlainText {
+        Layout.fillWidth: true
+        text: (root.usingBackup
+          ? strings.t("presets.loadErrorBannerWithBackup")
+          : strings.t("presets.loadErrorBannerEmpty")
+        ).arg(root.presetsDisplayPath).arg(root.presetsErrorLabel(root.loadErrorCode))
+        font.pixelSize: Style.font.caption
+        color: Commons.Color.urgent
+        wrapMode: Text.WordWrap
+      }
+
+      Flow {
+        Layout.fillWidth: true
+        spacing: Style.space(6)
+
+        Button {
+          text: strings.t("files.reload")
+          bordered: true
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.accent
+          fontSize: Style.font.caption
+          onClicked: root.reloadPresetsRequested()
+        }
+
+        Button {
+          visible: root.backupAvailable
+          text: strings.t("files.restoreBackup")
+          bordered: true
+          selected: true
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.accent
+          fontSize: Style.font.caption
+          onClicked: root.restorePresetsBackupRequested()
+        }
+
+        Button {
+          visible: !root.confirmingResetPresets
+          text: strings.t("files.resetPresets")
+          bordered: true
+          foreground: Commons.Color.urgent
+          accent: Commons.Color.urgent
+          fontSize: Style.font.caption
+          onClicked: root.confirmingResetPresets = true
+        }
+
+        Button {
+          visible: root.confirmingResetPresets
+          text: strings.t("files.confirmReset")
+          bordered: true
+          selected: true
+          foreground: Commons.Color.urgent
+          accent: Commons.Color.urgent
+          fontSize: Style.font.caption
+          onClicked: {
+            root.confirmingResetPresets = false
+            root.resetPresetsRequested()
+          }
+        }
+
+        Button {
+          visible: root.confirmingResetPresets
+          text: strings.t("presets.cancel")
+          bordered: true
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.accent
+          fontSize: Style.font.caption
+          onClicked: root.confirmingResetPresets = false
+        }
+      }
+    }
+  }
+
+  // --- Partial Sanitization Notice Banner ---
+  Rectangle {
+    visible: !root.loadFailed && (root.droppedCount > 0 || root.sanitized) && !root.sanitizedDismissed
+    Layout.fillWidth: true
+    implicitHeight: sanCol.implicitHeight + Style.space(14)
+    radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(6)) : Style.space(4)
+    color: Util.alpha(Commons.Color.accent, 0.10)
+    border.width: 1
+    border.color: Util.alpha(Commons.Color.accent, 0.38)
+
+    ColumnLayout {
+      id: sanCol
+      anchors.fill: parent
+      anchors.margins: Style.space(8)
+      spacing: Style.space(6)
+
+      RowLayout {
+        Layout.fillWidth: true
+        spacing: Style.space(6)
+
+        PlainText {
+          Layout.fillWidth: true
+          text: root.droppedCount > 0
+            ? strings.t("presets.sanitizedBannerDropped").arg(root.droppedCount).arg(root.presetsDisplayPath)
+            : strings.t("presets.sanitizedBannerAdjusted").arg(root.presetsDisplayPath)
+          font.pixelSize: Style.font.caption
+          color: Commons.Color.accent
+          wrapMode: Text.WordWrap
+        }
+
+        Button {
+          text: "×"
+          bordered: true
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.accent
+          fontSize: Style.font.caption
+          onClicked: root.dismissSanitizedRequested()
+        }
+      }
+
+      Flow {
+        Layout.fillWidth: true
+        spacing: Style.space(6)
+
+        Button {
+          text: strings.t("files.cleanSave")
+          bordered: true
+          selected: true
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.accent
+          fontSize: Style.font.caption
+          onClicked: root.cleanSavePresetsRequested()
+        }
+
+        Button {
+          visible: root.backupAvailable
+          text: strings.t("files.restoreBackup")
+          bordered: true
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.accent
+          fontSize: Style.font.caption
+          onClicked: root.restorePresetsBackupRequested()
+        }
+      }
     }
   }
 
@@ -1113,6 +1274,53 @@ ColumnLayout {
         required property var modelData
         preset: modelData
         readOnly: true
+      }
+    }
+  }
+
+  // --- Presets Storage Location Footer ---
+  Rectangle {
+    Layout.fillWidth: true
+    Layout.topMargin: Style.space(4)
+    implicitHeight: storageFooterRow.implicitHeight + Style.space(14)
+    radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(6)) : Style.space(4)
+    color: Util.alpha(Commons.Color.popups.text, 0.025)
+    border.width: 1
+    border.color: Util.alpha(Commons.Color.popups.text, 0.10)
+
+    RowLayout {
+      id: storageFooterRow
+      anchors.fill: parent
+      anchors.leftMargin: Style.space(10)
+      anchors.rightMargin: Style.space(8)
+      anchors.topMargin: Style.space(7)
+      anchors.bottomMargin: Style.space(7)
+      spacing: Style.space(6)
+
+      PlainText {
+        Layout.fillWidth: true
+        text: strings.t("presets.storageFooter").arg(root.presetsDisplayPath)
+        font.pixelSize: Style.font.caption
+        color: Util.alpha(Commons.Color.popups.text, 0.64)
+        elide: Text.ElideMiddle
+      }
+
+      Button {
+        text: strings.t("files.copyPath")
+        bordered: true
+        foreground: Commons.Color.popups.text
+        accent: Commons.Color.accent
+        fontSize: Style.font.caption
+        onClicked: root.copyPathRequested(root.presetsAbsolutePath, strings.t("files.presetsTitle"))
+      }
+
+      Button {
+        text: strings.t("presets.openFiles")
+        bordered: true
+        foreground: Commons.Color.popups.text
+        accent: Commons.Color.accent
+        fontSize: Style.font.caption
+        onClicked: root.openFilesSectionRequested()
       }
     }
   }

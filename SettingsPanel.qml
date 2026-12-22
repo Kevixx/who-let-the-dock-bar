@@ -30,13 +30,41 @@ Item {
   property var cfg: ConfigStore.defaults()
   property bool configLoaded: false
   property bool configLoadFailed: false
+  property string configLoadErrorCode: ""
+  property bool configUsingBackup: false
+  property bool configBackupAvailable: false
+  property var configBackupCfg: null
+  property string lastSyncedConfigBackupText: ""
+  property bool configSanitized: false
+  property int configSanitizedCount: 0
+  property bool configSanitizedDismissed: false
+  property bool confirmingConfigBannerReset: false
   property string configSaveError: ""
   property var presetsLibrary: PresetStore.emptyLibrary()
   property bool presetsLoaded: false
   property bool presetsLoadFailed: false
+  property string presetsLoadErrorCode: ""
+  property bool presetsUsingBackup: false
+  property bool presetsBackupAvailable: false
+  property var presetsBackupLibrary: null
+  property string lastSyncedPresetsBackupText: ""
+  property bool presetsSanitized: false
+  property int presetsDroppedCount: 0
+  property bool presetsSanitizedDismissed: false
   property string presetsStatus: ""
   property bool presetsStatusError: false
   property var lastPresetUndo: null
+  property var bindingsInspection: ShortcutHelper.inspectManagedBlock("")
+  property var lastGoodBindingsState: null
+  property bool savingBindingsRepair: false
+  property bool lastRepairUsedFallback: false
+  property string filesFeedback: ""
+  property bool filesFeedbackError: false
+  readonly property bool hasAnyFileIssue: configLoadFailed
+    || presetsLoadFailed
+    || bindingsLoadState === "error"
+    || (bindingsLoadState === "loaded" && bindingsInspection && !bindingsInspection.ok)
+  onConfigLoadFailedChanged: if (!configLoadFailed) confirmingConfigBannerReset = false
   property string activeSection: "styling"
   property string selectedIslandId: "all"
   property string pendingSelectedIsland: ""
@@ -110,10 +138,19 @@ Item {
   }
 
   readonly property string home: Quickshell.env("HOME")
-  readonly property string configPath: home + "/.config/omarchy/" + ConfigStore.CONFIG_FILENAME
-  readonly property string presetsPath: home + "/.config/omarchy/" + PresetStore.PRESETS_FILENAME
-  readonly property string shellConfigPath: home + "/.config/omarchy/shell.json"
-  readonly property string bindingsPath: home + "/.config/hypr/bindings.lua"
+  readonly property string omarchyConfigDir: home + "/.config/omarchy"
+  readonly property string hyprConfigDir: home + "/.config/hypr"
+  readonly property string configPath: omarchyConfigDir + "/" + ConfigStore.CONFIG_FILENAME
+  readonly property string configBackupPath: omarchyConfigDir + "/" + ConfigStore.BACKUP_FILENAME
+  readonly property string configDisplayPath: "~/.config/omarchy/" + ConfigStore.CONFIG_FILENAME
+  readonly property string configBackupDisplayPath: "~/.config/omarchy/" + ConfigStore.BACKUP_FILENAME
+  readonly property string presetsPath: omarchyConfigDir + "/" + PresetStore.PRESETS_FILENAME
+  readonly property string presetsBackupPath: omarchyConfigDir + "/" + PresetStore.PRESETS_BACKUP_FILENAME
+  readonly property string presetsDisplayPath: "~/.config/omarchy/" + PresetStore.PRESETS_FILENAME
+  readonly property string presetsBackupDisplayPath: "~/.config/omarchy/" + PresetStore.PRESETS_BACKUP_FILENAME
+  readonly property string shellConfigPath: omarchyConfigDir + "/shell.json"
+  readonly property string bindingsPath: hyprConfigDir + "/bindings.lua"
+  readonly property string bindingsDisplayPath: "~/.config/hypr/bindings.lua"
   readonly property string barPosition: root.shell && root.shell.bar ? String(root.shell.bar.position || "bottom") : "bottom"
   readonly property bool barVertical: barPosition === "left" || barPosition === "right"
   readonly property bool hasExtraIslands: Array.isArray(root.cfg.islands) && root.cfg.islands.length > 0
@@ -322,6 +359,36 @@ Item {
   }
 
   FileView {
+    id: configBackupFile
+    path: root.configBackupPath
+    blockLoading: true
+    watchChanges: false
+    atomicWrites: true
+    printErrors: false
+    onLoaded: {
+      const rawText = String(text() || "")
+      const res = ConfigStore.parseJsonResult(rawText)
+      if (!res.ok) {
+        root.configBackupAvailable = false
+        root.configBackupCfg = null
+        return
+      }
+      root.configBackupAvailable = true
+      root.configBackupCfg = res.config
+      root.lastSyncedConfigBackupText = rawText
+      if (root.configLoadFailed && !root.configUsingBackup) {
+        root.cfg = res.config
+        root.configUsingBackup = true
+        root.validateSelectedIsland()
+      }
+    }
+    onLoadFailed: {
+      root.configBackupAvailable = false
+      root.configBackupCfg = null
+    }
+  }
+
+  FileView {
     id: configFile
     path: root.configPath
     watchChanges: true
@@ -331,35 +398,99 @@ Item {
       const res = ConfigStore.parseJsonResult(text())
       if (!res.ok) {
         root.configLoadFailed = true
+        root.configLoadErrorCode = res.error
+        root.configSanitized = false
+        root.configSanitizedCount = 0
         if (!root.configLoaded) {
-          root.cfg = ConfigStore.defaults()
+          if (root.configBackupCfg !== null) {
+            root.cfg = root.configBackupCfg
+            root.configUsingBackup = true
+          } else {
+            root.cfg = ConfigStore.defaults()
+            root.configUsingBackup = false
+          }
           root.configLoaded = true
           root.validateSelectedIsland()
+        } else {
+          root.configUsingBackup = true
         }
         return
       }
       root.configLoadFailed = false
+      root.configLoadErrorCode = ""
+      root.configUsingBackup = false
       root.configLoaded = true
       root.cfg = res.config
+      root.configSanitized = res.sanitized
+      root.configSanitizedCount = res.sanitizedCount
+      if (!res.sanitized) {
+        root.configSanitizedDismissed = false
+        const ser = ConfigStore.serializeResult(res.config)
+        if (ser.ok) root.maybeSyncConfigBackup(ser.text, ser.config)
+      }
       root.validateSelectedIsland()
     }
     onLoadFailed: function(error) {
       const isMissing = (error === FileViewError.FileNotFound)
       if (!isMissing) {
         root.configLoadFailed = true
+        root.configLoadErrorCode = "read_error"
+        root.configSanitized = false
+        root.configSanitizedCount = 0
         if (!root.configLoaded) {
-          root.cfg = ConfigStore.defaults()
+          if (root.configBackupCfg !== null) {
+            root.cfg = root.configBackupCfg
+            root.configUsingBackup = true
+          } else {
+            root.cfg = ConfigStore.defaults()
+            root.configUsingBackup = false
+          }
           root.configLoaded = true
           root.validateSelectedIsland()
+        } else {
+          root.configUsingBackup = true
         }
         return
       }
       root.configLoadFailed = false
+      root.configLoadErrorCode = ""
+      root.configUsingBackup = false
+      root.configSanitized = false
+      root.configSanitizedCount = 0
       root.configLoaded = true
       root.cfg = ConfigStore.defaults()
       root.validateSelectedIsland()
     }
     onFileChanged: reload()
+  }
+
+  FileView {
+    id: presetsBackupFile
+    path: root.presetsBackupPath
+    blockLoading: true
+    watchChanges: false
+    atomicWrites: true
+    printErrors: false
+    onLoaded: {
+      const rawText = String(text() || "")
+      const res = PresetStore.parseLibraryResult(rawText, ConfigStore)
+      if (!res.ok) {
+        root.presetsBackupAvailable = false
+        root.presetsBackupLibrary = null
+        return
+      }
+      root.presetsBackupAvailable = true
+      root.presetsBackupLibrary = res.library
+      root.lastSyncedPresetsBackupText = rawText
+      if (root.presetsLoadFailed && !root.presetsUsingBackup) {
+        root.presetsLibrary = res.library
+        root.presetsUsingBackup = true
+      }
+    }
+    onLoadFailed: {
+      root.presetsBackupAvailable = false
+      root.presetsBackupLibrary = null
+    }
   }
 
   FileView {
@@ -372,27 +503,54 @@ Item {
       const res = PresetStore.parseLibraryResult(text(), ConfigStore)
       if (!res.ok) {
         root.presetsLoadFailed = true
-        if (!root.presetsLoaded) {
+        root.presetsLoadErrorCode = res.error
+        root.presetsSanitized = false
+        root.presetsDroppedCount = 0
+        if (root.presetsBackupLibrary !== null) {
+          root.presetsLibrary = root.presetsBackupLibrary
+          root.presetsUsingBackup = true
+        } else if (!root.presetsLoaded) {
           root.presetsLibrary = PresetStore.emptyLibrary()
-          root.presetsLoaded = true
+          root.presetsUsingBackup = false
         }
+        root.presetsLoaded = true
         return
       }
       root.presetsLoadFailed = false
+      root.presetsLoadErrorCode = ""
+      root.presetsUsingBackup = false
       root.presetsLoaded = true
       root.presetsLibrary = res.library
+      root.presetsSanitized = res.sanitized
+      root.presetsDroppedCount = res.droppedPresets
+      if (!res.sanitized && res.droppedPresets === 0) {
+        root.presetsSanitizedDismissed = false
+        const ser = PresetStore.serializeLibraryResult(res.library, ConfigStore)
+        if (ser.ok) root.maybeSyncPresetsBackup(ser.text, res.library)
+      }
     }
     onLoadFailed: function(error) {
       const isMissing = (error === FileViewError.FileNotFound)
       if (!isMissing) {
         root.presetsLoadFailed = true
-        if (!root.presetsLoaded) {
+        root.presetsLoadErrorCode = "read_error"
+        root.presetsSanitized = false
+        root.presetsDroppedCount = 0
+        if (root.presetsBackupLibrary !== null) {
+          root.presetsLibrary = root.presetsBackupLibrary
+          root.presetsUsingBackup = true
+        } else if (!root.presetsLoaded) {
           root.presetsLibrary = PresetStore.emptyLibrary()
-          root.presetsLoaded = true
+          root.presetsUsingBackup = false
         }
+        root.presetsLoaded = true
         return
       }
       root.presetsLoadFailed = false
+      root.presetsLoadErrorCode = ""
+      root.presetsUsingBackup = false
+      root.presetsSanitized = false
+      root.presetsDroppedCount = 0
       root.presetsLoaded = true
       root.presetsLibrary = PresetStore.emptyLibrary()
     }
@@ -513,6 +671,11 @@ Item {
       root.detectedDesktopAppsShortcut = ShortcutHelper.detectDesktopAppsBinding(content)
       root.detectedIslandShortcuts = ShortcutHelper.detectIslandBindings(content)
       root.defaultShortcutActive = ShortcutHelper.isDefaultToggleActive(content)
+      const insp = ShortcutHelper.inspectManagedBlock(content)
+      root.bindingsInspection = insp
+      if (insp.ok && insp.hasBlock && insp.validCount > 0) {
+        root.lastGoodBindingsState = insp.validEntries
+      }
       if (!root.shortcutDraft) {
         root.shortcutDraft = root.activeDetectedShortcut || (root.editingAll ? (root.effectiveGlobalShortcut || ShortcutHelper.DEFAULT_SHORTCUT) : "")
       }
@@ -556,6 +719,7 @@ Item {
       const isMissing = (error === FileViewError.FileNotFound)
       root.bindingsLoadState = isMissing ? "missing" : "error"
       root.bindingsContent = ""
+      root.bindingsInspection = ShortcutHelper.inspectManagedBlock("")
       if (isMissing) {
         root.detectedShortcut = ""
         root.detectedSearchShortcut = ""
@@ -582,6 +746,27 @@ Item {
     }
     onSaved: {
       shortcutOpTimer.stop()
+      if (root.savingBindingsRepair) {
+        root.savingBindingsRepair = false
+        root.detectedShortcut = ShortcutHelper.detectToggleBinding(root.bindingsContent)
+        root.detectedSearchShortcut = ShortcutHelper.detectSearchBinding(root.bindingsContent)
+        root.detectedDesktopAppsShortcut = ShortcutHelper.detectDesktopAppsBinding(root.bindingsContent)
+        root.detectedIslandShortcuts = ShortcutHelper.detectIslandBindings(root.bindingsContent)
+        root.defaultShortcutActive = ShortcutHelper.isDefaultToggleActive(root.bindingsContent)
+        const insp = ShortcutHelper.inspectManagedBlock(root.bindingsContent)
+        root.bindingsInspection = insp
+        if (insp.ok && insp.hasBlock && insp.validCount > 0) {
+          root.lastGoodBindingsState = insp.validEntries
+        }
+        root.filesFeedback = root.lastRepairUsedFallback
+          ? strings.t("files.bindingsRestored")
+          : strings.t("files.bindingsRepaired")
+        root.filesFeedbackError = false
+        root.lastRepairUsedFallback = false
+        Util.execArgv(["hyprctl", "reload"])
+        hyprBindsRefreshTimer.restart()
+        return
+      }
       if (root.savingShortcutOp) {
         const op = root.savingShortcutOp
         root.savingShortcutOp = null
@@ -590,6 +775,11 @@ Item {
         root.detectedDesktopAppsShortcut = ShortcutHelper.detectDesktopAppsBinding(root.bindingsContent)
         root.detectedIslandShortcuts = ShortcutHelper.detectIslandBindings(root.bindingsContent)
         root.defaultShortcutActive = ShortcutHelper.isDefaultToggleActive(root.bindingsContent)
+        const savedInsp = ShortcutHelper.inspectManagedBlock(root.bindingsContent)
+        root.bindingsInspection = savedInsp
+        if (savedInsp.ok && savedInsp.hasBlock && savedInsp.validCount > 0) {
+          root.lastGoodBindingsState = savedInsp.validEntries
+        }
         if (op.scope === "search") {
           root.searchShortcutDraft = op.action === "remove" ? "" : op.combo
           if (!op.silent) {
@@ -629,6 +819,13 @@ Item {
     }
     onSaveFailed: function(error) {
       shortcutOpTimer.stop()
+      if (root.savingBindingsRepair) {
+        root.savingBindingsRepair = false
+        root.lastRepairUsedFallback = false
+        root.filesFeedback = strings.t("shortcutWriteError")
+        root.filesFeedbackError = true
+        return
+      }
       if (root.savingShortcutOp) {
         const failedOp = root.savingShortcutOp
         root.savingShortcutOp = null
@@ -638,7 +835,7 @@ Item {
       }
     }
     onFileChanged: {
-      if (!root.applyingShortcut) reload()
+      if (!root.applyingShortcut && !root.savingBindingsRepair) reload()
     }
   }
 
@@ -746,6 +943,198 @@ Item {
     }
   }
 
+  function jsonErrorLabel(code, limitLabel) {
+    if (code === "parse_error") return strings.t("files.err.parseError")
+    if (code === "invalid_root") return strings.t("files.err.invalidRoot")
+    if (code === "too_large") return strings.t("files.err.tooLarge").arg(limitLabel)
+    if (code === "empty") return strings.t("files.err.empty")
+    if (code === "read_error") return strings.t("files.err.readError")
+    return strings.t("files.err.generic")
+  }
+
+  function maybeSyncConfigBackup(serializedText, normCfg) {
+    if (!serializedText || !normCfg) return
+    root.configBackupCfg = normCfg
+    root.configBackupAvailable = true
+    if (serializedText === root.lastSyncedConfigBackupText) return
+    root.lastSyncedConfigBackupText = serializedText
+    Qt.callLater(function() { configBackupFile.setText(serializedText) })
+  }
+
+  function maybeSyncPresetsBackup(serializedText, normLib) {
+    if (!serializedText || !normLib) return
+    root.presetsBackupLibrary = normLib
+    root.presetsBackupAvailable = true
+    if (serializedText === root.lastSyncedPresetsBackupText) return
+    root.lastSyncedPresetsBackupText = serializedText
+    Qt.callLater(function() { presetsBackupFile.setText(serializedText) })
+  }
+
+  function copyPathToClipboard(absPath, label) {
+    const val = String(absPath || "")
+    if (!val) return
+    Util.execArgv(["wl-copy", "--", val])
+    root.filesFeedback = strings.t("files.copiedPath").arg(String(label || val))
+    root.filesFeedbackError = false
+    if (root.activeSection === "presets") {
+      root.presetsStatus = root.filesFeedback
+      root.presetsStatusError = false
+    }
+  }
+
+  function openFolderPath(folderPath) {
+    const val = String(folderPath || "")
+    if (!val) return
+    Util.execArgv(["xdg-open", val])
+  }
+
+  function reloadConfigFile() {
+    root.filesFeedback = ""
+    root.filesFeedbackError = false
+    configBackupFile.reload()
+    configFile.reload()
+  }
+
+  function restoreConfigFromBackup() {
+    if (!root.configBackupAvailable || !root.configBackupCfg) return
+    const ser = ConfigStore.serializeResult(root.configBackupCfg)
+    if (!ser.ok) {
+      root.configSaveError = strings.t("configSaveTooLargeError")
+      return
+    }
+    root.configSaveError = ""
+    root.configLoadFailed = false
+    root.configLoadErrorCode = ""
+    root.configUsingBackup = false
+    root.configSanitized = false
+    root.configSanitizedCount = 0
+    root.configSanitizedDismissed = false
+    root.confirmingConfigBannerReset = false
+    root.cfg = ser.config
+    root.configLoaded = true
+    configFile.setText(ser.text)
+    root.maybeSyncConfigBackup(ser.text, ser.config)
+    root.validateSelectedIsland()
+    root.filesFeedback = strings.t("files.configRestored")
+    root.filesFeedbackError = false
+  }
+
+  function cleanSaveConfig() {
+    if (root.configLoadFailed) return
+    if (root.saveConfig(root.cfg)) {
+      root.filesFeedback = strings.t("files.configCleaned")
+      root.filesFeedbackError = false
+    }
+  }
+
+  function forceResetConfigDefaults() {
+    const ser = ConfigStore.serializeResult(ConfigStore.defaults())
+    if (!ser.ok) return
+    root.configSaveError = ""
+    root.configLoadFailed = false
+    root.configLoadErrorCode = ""
+    root.configUsingBackup = false
+    root.configSanitized = false
+    root.configSanitizedCount = 0
+    root.configSanitizedDismissed = false
+    root.confirmingConfigBannerReset = false
+    root.cfg = ser.config
+    root.configLoaded = true
+    root.selectedIslandId = "all"
+    configFile.setText(ser.text)
+    root.maybeSyncConfigBackup(ser.text, ser.config)
+    root.filesFeedback = strings.t("files.configReset")
+    root.filesFeedbackError = false
+  }
+
+  function reloadPresetsFile() {
+    root.filesFeedback = ""
+    root.filesFeedbackError = false
+    presetsBackupFile.reload()
+    presetsFile.reload()
+  }
+
+  function restorePresetsFromBackup() {
+    if (!root.presetsBackupAvailable || !root.presetsBackupLibrary) return
+    const ser = PresetStore.serializeLibraryResult(root.presetsBackupLibrary, ConfigStore)
+    if (!ser.ok) {
+      root.presetsStatus = strings.t("presets.errorTooLarge")
+      root.presetsStatusError = true
+      return
+    }
+    root.presetsLoadFailed = false
+    root.presetsLoadErrorCode = ""
+    root.presetsUsingBackup = false
+    root.presetsSanitized = false
+    root.presetsDroppedCount = 0
+    root.presetsSanitizedDismissed = false
+    root.presetsLibrary = PresetStore.normalizeLibrary(root.presetsBackupLibrary, ConfigStore)
+    root.presetsLoaded = true
+    presetsFile.setText(ser.text)
+    root.maybeSyncPresetsBackup(ser.text, root.presetsLibrary)
+    root.presetsStatus = strings.t("files.presetsRestored")
+    root.presetsStatusError = false
+    root.filesFeedback = root.presetsStatus
+    root.filesFeedbackError = false
+  }
+
+  function cleanSavePresets() {
+    if (root.presetsLoadFailed) return
+    if (root.savePresetsLibrary(root.presetsLibrary)) {
+      root.presetsStatus = strings.t("files.presetsCleaned")
+      root.presetsStatusError = false
+      root.filesFeedback = root.presetsStatus
+      root.filesFeedbackError = false
+    }
+  }
+
+  function forceResetPresetsLibrary() {
+    const empty = PresetStore.emptyLibrary()
+    const ser = PresetStore.serializeLibraryResult(empty, ConfigStore)
+    if (!ser.ok) return
+    root.presetsLoadFailed = false
+    root.presetsLoadErrorCode = ""
+    root.presetsUsingBackup = false
+    root.presetsSanitized = false
+    root.presetsDroppedCount = 0
+    root.presetsSanitizedDismissed = false
+    root.presetsLibrary = empty
+    root.presetsLoaded = true
+    presetsFile.setText(ser.text)
+    root.maybeSyncPresetsBackup(ser.text, empty)
+    root.presetsStatus = strings.t("files.presetsReset")
+    root.presetsStatusError = false
+    root.filesFeedback = root.presetsStatus
+    root.filesFeedbackError = false
+  }
+
+  function reloadBindingsFile() {
+    root.filesFeedback = ""
+    root.filesFeedbackError = false
+    bindingsFile.reload()
+    root.refreshLiveHyprBinds(null)
+  }
+
+  function repairBindingsBlock(useLastGood) {
+    if (root.applyingShortcut || root.pendingConfirmOp || root.savingBindingsRepair) return
+    const fallback = useLastGood ? root.lastGoodBindingsState : null
+    const res = ShortcutHelper.repairManagedBlock(root.bindingsContent, fallback)
+    if (!res.ok) {
+      root.filesFeedback = strings.t("files.bindingsCannotAutoRepair")
+      root.filesFeedbackError = true
+      return
+    }
+    if (!res.changed) {
+      root.filesFeedback = strings.t("files.bindingsAlreadyClean")
+      root.filesFeedbackError = false
+      return
+    }
+    root.savingBindingsRepair = true
+    root.lastRepairUsedFallback = !!(useLastGood && fallback)
+    root.bindingsContent = res.content
+    bindingsFile.setText(res.content)
+  }
+
   function saveConfig(next) {
     if (!root.configLoaded || root.configLoadFailed) return false
     const res = ConfigStore.serializeResult(next)
@@ -754,8 +1143,12 @@ Item {
       return false
     }
     root.configSaveError = ""
+    root.configSanitized = false
+    root.configSanitizedCount = 0
+    root.configSanitizedDismissed = false
     root.cfg = res.config
     configFile.setText(res.text)
+    root.maybeSyncConfigBackup(res.text, res.config)
     return true
   }
 
@@ -970,8 +1363,13 @@ Item {
       root.presetsStatusError = true
       return false
     }
-    root.presetsLibrary = PresetStore.normalizeLibrary(nextLib, ConfigStore)
+    const normLib = PresetStore.normalizeLibrary(nextLib, ConfigStore)
+    root.presetsSanitized = false
+    root.presetsDroppedCount = 0
+    root.presetsSanitizedDismissed = false
+    root.presetsLibrary = normLib
     presetsFile.setText(ser.text)
+    root.maybeSyncPresetsBackup(ser.text, normLib)
     return true
   }
 
@@ -1418,6 +1816,7 @@ Item {
       root.detectedDesktopAppsShortcut = ShortcutHelper.detectDesktopAppsBinding(res.content)
       root.detectedIslandShortcuts = ShortcutHelper.detectIslandBindings(res.content)
       root.defaultShortcutActive = ShortcutHelper.isDefaultToggleActive(res.content)
+      root.bindingsInspection = ShortcutHelper.inspectManagedBlock(res.content)
       if (op.scope === "search") {
         root.searchShortcutDraft = op.action === "remove" ? "" : op.combo
         if (!op.silent) {
@@ -1704,13 +2103,18 @@ Item {
         }
       } catch (e) {}
     }
+    configBackupFile.reload()
     configFile.reload()
+    presetsBackupFile.reload()
     presetsFile.reload()
     shellConfigFile.reload()
     bindingsFile.reload()
     root.refreshLiveHyprBinds(null)
     root.activeSlider = null
     root.pendingConfirmOp = null
+    root.confirmingConfigBannerReset = false
+    root.filesFeedback = ""
+    root.filesFeedbackError = false
     root.shortcutStatus = ""
     root.shortcutStatusError = false
     root.searchShortcutStatus = ""
@@ -2238,6 +2642,7 @@ Item {
     property string icon: ""
     property string label: ""
     property bool activeDot: false
+    property bool alertDot: false
     property string badgeText: ""
     readonly property bool selected: root.activeSection === sectionId
 
@@ -2315,7 +2720,16 @@ Item {
       }
 
       Rectangle {
-        visible: navTab.activeDot && navTab.badgeText.length === 0
+        visible: navTab.alertDot
+        width: Style.space(7)
+        height: Style.space(7)
+        radius: width / 2
+        color: Commons.Color.urgent
+        Layout.alignment: Qt.AlignVCenter
+      }
+
+      Rectangle {
+        visible: !navTab.alertDot && navTab.activeDot && navTab.badgeText.length === 0
         width: Style.space(6)
         height: Style.space(6)
         radius: width / 2
@@ -2570,6 +2984,13 @@ Item {
                 : ""
             }
 
+            NavTabItem {
+              sectionId: "files"
+              icon: "󰈔"
+              label: strings.t("nav.files")
+              alertDot: root.hasAnyFileIssue
+            }
+
             Item { Layout.fillHeight: true }
 
             Rectangle {
@@ -2707,22 +3128,254 @@ Item {
             spacing: Style.space(12)
 
             Rectangle {
-              visible: root.configLoadFailed
+              visible: root.configLoadFailed && root.activeSection !== "files"
               Layout.fillWidth: true
-              implicitHeight: configErrorBannerText.implicitHeight + Style.space(16)
+              implicitHeight: configErrorBannerCol.implicitHeight + Style.space(16)
               radius: Style.cornerRadius
               color: Util.alpha(Commons.Color.urgent, 0.14)
               border.width: 1
               border.color: Util.alpha(Commons.Color.urgent, 0.5)
 
-              PlainText {
-                id: configErrorBannerText
+              ColumnLayout {
+                id: configErrorBannerCol
                 anchors.fill: parent
                 anchors.margins: Style.space(8)
-                text: strings.t("configLoadErrorBanner")
-                font.pixelSize: Style.font.caption
-                color: Commons.Color.urgent
-                wrapMode: Text.WordWrap
+                spacing: Style.space(6)
+
+                PlainText {
+                  Layout.fillWidth: true
+                  text: (root.configUsingBackup
+                    ? strings.t("files.configBannerWithBackup")
+                    : strings.t("files.configBannerDefaults")
+                  ).arg(root.configDisplayPath).arg(root.jsonErrorLabel(root.configLoadErrorCode, "64 KB"))
+                  font.pixelSize: Style.font.caption
+                  color: Commons.Color.urgent
+                  wrapMode: Text.WordWrap
+                }
+
+                Flow {
+                  Layout.fillWidth: true
+                  spacing: Style.space(6)
+
+                  Button {
+                    text: strings.t("files.reload")
+                    bordered: true
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.reloadConfigFile()
+                  }
+
+                  Button {
+                    visible: root.configBackupAvailable
+                    text: strings.t("files.restoreBackup")
+                    bordered: true
+                    selected: true
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.restoreConfigFromBackup()
+                  }
+
+                  Button {
+                    visible: !root.confirmingConfigBannerReset
+                    text: strings.t("files.resetDefaults")
+                    bordered: true
+                    foreground: Commons.Color.urgent
+                    accent: Commons.Color.urgent
+                    fontSize: Style.font.caption
+                    onClicked: root.confirmingConfigBannerReset = true
+                  }
+
+                  Button {
+                    visible: root.confirmingConfigBannerReset
+                    text: strings.t("files.confirmReset")
+                    bordered: true
+                    selected: true
+                    foreground: Commons.Color.urgent
+                    accent: Commons.Color.urgent
+                    fontSize: Style.font.caption
+                    onClicked: root.forceResetConfigDefaults()
+                  }
+
+                  Button {
+                    visible: root.confirmingConfigBannerReset
+                    text: strings.t("presets.cancel")
+                    bordered: true
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.confirmingConfigBannerReset = false
+                  }
+
+                  Button {
+                    text: strings.t("files.details")
+                    bordered: true
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.selectSection("files")
+                  }
+                }
+              }
+            }
+
+            Rectangle {
+              visible: !root.configLoadFailed && root.configSanitized && !root.configSanitizedDismissed && root.activeSection !== "files"
+              Layout.fillWidth: true
+              implicitHeight: configSanBannerCol.implicitHeight + Style.space(14)
+              radius: Style.cornerRadius
+              color: Util.alpha(Commons.Color.accent, 0.10)
+              border.width: 1
+              border.color: Util.alpha(Commons.Color.accent, 0.38)
+
+              ColumnLayout {
+                id: configSanBannerCol
+                anchors.fill: parent
+                anchors.margins: Style.space(8)
+                spacing: Style.space(6)
+
+                RowLayout {
+                  Layout.fillWidth: true
+                  spacing: Style.space(6)
+
+                  PlainText {
+                    Layout.fillWidth: true
+                    text: strings.t("files.configSanitizedBanner")
+                      .arg(root.configSanitizedCount)
+                      .arg(root.configDisplayPath)
+                    font.pixelSize: Style.font.caption
+                    color: Commons.Color.accent
+                    wrapMode: Text.WordWrap
+                  }
+
+                  Button {
+                    text: "×"
+                    bordered: true
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.configSanitizedDismissed = true
+                  }
+                }
+
+                Flow {
+                  Layout.fillWidth: true
+                  spacing: Style.space(6)
+
+                  Button {
+                    text: strings.t("files.cleanSave")
+                    bordered: true
+                    selected: true
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.cleanSaveConfig()
+                  }
+
+                  Button {
+                    visible: root.configBackupAvailable
+                    text: strings.t("files.restoreBackup")
+                    bordered: true
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.restoreConfigFromBackup()
+                  }
+
+                  Button {
+                    text: strings.t("files.details")
+                    bordered: true
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.selectSection("files")
+                  }
+                }
+              }
+            }
+
+            Rectangle {
+              id: bindingsIssueBanner
+              readonly property var bindIssues: root.bindingsInspection ? PresetStore.toArray(root.bindingsInspection.issues) : []
+              readonly property int firstIssueLine: bindIssues.length > 0 ? Number(bindIssues[0].lineNumber || 0) : 0
+              visible: root.bindingsLoadState === "loaded"
+                && root.bindingsInspection
+                && !root.bindingsInspection.ok
+                && root.activeSection !== "files"
+              Layout.fillWidth: true
+              implicitHeight: bindErrBannerCol.implicitHeight + Style.space(16)
+              radius: Style.cornerRadius
+              color: Util.alpha(Commons.Color.urgent, 0.14)
+              border.width: 1
+              border.color: Util.alpha(Commons.Color.urgent, 0.5)
+
+              ColumnLayout {
+                id: bindErrBannerCol
+                anchors.fill: parent
+                anchors.margins: Style.space(8)
+                spacing: Style.space(6)
+
+                PlainText {
+                  Layout.fillWidth: true
+                  text: root.bindingsInspection && root.bindingsInspection.status === "broken_markers"
+                    ? strings.t("files.bindingsBannerBrokenMarkers")
+                        .arg(root.bindingsDisplayPath)
+                        .arg(bindingsIssueBanner.firstIssueLine)
+                    : strings.t("files.bindingsBannerMalformed")
+                        .arg(root.bindingsDisplayPath)
+                        .arg(bindingsIssueBanner.bindIssues.length)
+                        .arg(bindingsIssueBanner.firstIssueLine)
+                  font.pixelSize: Style.font.caption
+                  color: Commons.Color.urgent
+                  wrapMode: Text.WordWrap
+                }
+
+                Flow {
+                  Layout.fillWidth: true
+                  spacing: Style.space(6)
+
+                  Button {
+                    visible: root.bindingsInspection && root.bindingsInspection.canRepair === true
+                    enabled: !root.applyingShortcut && !root.savingBindingsRepair
+                    text: strings.t("files.repairBlock")
+                    bordered: true
+                    selected: true
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.repairBindingsBlock(false)
+                  }
+
+                  Button {
+                    visible: root.bindingsInspection && root.bindingsInspection.canRepair === true && root.lastGoodBindingsState !== null
+                    enabled: !root.applyingShortcut && !root.savingBindingsRepair
+                    text: strings.t("files.restoreLastValid")
+                    bordered: true
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.repairBindingsBlock(true)
+                  }
+
+                  Button {
+                    text: strings.t("files.details")
+                    bordered: true
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.selectSection("files")
+                  }
+
+                  Button {
+                    text: strings.t("files.reload")
+                    bordered: true
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.reloadBindingsFile()
+                  }
+                }
               }
             }
 
@@ -5349,6 +6002,14 @@ Item {
               barPosition: root.barPosition
               library: root.presetsLibrary
               loadFailed: root.presetsLoadFailed
+              loadErrorCode: root.presetsLoadErrorCode
+              usingBackup: root.presetsUsingBackup
+              backupAvailable: root.presetsBackupAvailable
+              sanitized: root.presetsSanitized
+              droppedCount: root.presetsDroppedCount
+              sanitizedDismissed: root.presetsSanitizedDismissed
+              presetsDisplayPath: root.presetsDisplayPath
+              presetsAbsolutePath: root.presetsPath
               lastUndoSnapshot: root.lastPresetUndo
               statusText: root.presetsStatus
               statusError: root.presetsStatusError
@@ -5372,6 +6033,59 @@ Item {
               onHoverIslandChanged: function(islandId, hovered) {
                 root.setHoveredIslandPill(islandId, hovered)
               }
+              onReloadPresetsRequested: root.reloadPresetsFile()
+              onRestorePresetsBackupRequested: root.restorePresetsFromBackup()
+              onCleanSavePresetsRequested: root.cleanSavePresets()
+              onResetPresetsRequested: root.forceResetPresetsLibrary()
+              onDismissSanitizedRequested: root.presetsSanitizedDismissed = true
+              onCopyPathRequested: function(absPath, label) { root.copyPathToClipboard(absPath, label) }
+              onOpenFilesSectionRequested: root.selectSection("files")
+            }
+
+            // --- Config Files & Recovery ---
+            ConfigFilesPane {
+              visible: root.activeSection === "files"
+              configDisplayPath: root.configDisplayPath
+              configAbsolutePath: root.configPath
+              configBackupDisplayPath: root.configBackupDisplayPath
+              omarchyConfigDir: root.omarchyConfigDir
+              configLoadFailed: root.configLoadFailed
+              configLoadErrorCode: root.configLoadErrorCode
+              configUsingBackup: root.configUsingBackup
+              configBackupAvailable: root.configBackupAvailable
+              configSanitized: root.configSanitized
+              configSanitizedCount: root.configSanitizedCount
+              presetsDisplayPath: root.presetsDisplayPath
+              presetsAbsolutePath: root.presetsPath
+              presetsBackupDisplayPath: root.presetsBackupDisplayPath
+              presetsLoadFailed: root.presetsLoadFailed
+              presetsLoadErrorCode: root.presetsLoadErrorCode
+              presetsUsingBackup: root.presetsUsingBackup
+              presetsBackupAvailable: root.presetsBackupAvailable
+              presetsSanitized: root.presetsSanitized
+              presetsDroppedCount: root.presetsDroppedCount
+              presetsCount: root.presetsLibrary && root.presetsLibrary.presets ? root.presetsLibrary.presets.length : 0
+              bindingsDisplayPath: root.bindingsDisplayPath
+              bindingsAbsolutePath: root.bindingsPath
+              hyprConfigDir: root.hyprConfigDir
+              bindingsLoadState: root.bindingsLoadState
+              bindingsInspection: root.bindingsInspection
+              bindingsLastGoodAvailable: root.lastGoodBindingsState !== null
+              bindingsBusy: root.applyingShortcut || root.savingBindingsRepair
+              feedbackText: root.filesFeedback
+              feedbackError: root.filesFeedbackError
+              onCopyPathRequested: function(absPath, label) { root.copyPathToClipboard(absPath, label) }
+              onOpenFolderRequested: function(folderPath) { root.openFolderPath(folderPath) }
+              onReloadConfigRequested: root.reloadConfigFile()
+              onRestoreConfigBackupRequested: root.restoreConfigFromBackup()
+              onCleanSaveConfigRequested: root.cleanSaveConfig()
+              onResetConfigDefaultsRequested: root.forceResetConfigDefaults()
+              onReloadPresetsRequested: root.reloadPresetsFile()
+              onRestorePresetsBackupRequested: root.restorePresetsFromBackup()
+              onCleanSavePresetsRequested: root.cleanSavePresets()
+              onResetPresetsLibraryRequested: root.forceResetPresetsLibrary()
+              onReloadBindingsRequested: root.reloadBindingsFile()
+              onRepairBindingsRequested: function(useLastGood) { root.repairBindingsBlock(useLastGood) }
             }
 
             Item { Layout.preferredHeight: Style.space(4) }

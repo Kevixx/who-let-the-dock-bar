@@ -1065,10 +1065,15 @@ Item {
 
   readonly property bool vertical: configuredPosition === "left" || configuredPosition === "right"
 
-  // Live customization store (~/.config/omarchy/who-let-the-dock-bar.json).
+  // Live customization store (~/.config/omarchy/who-let-the-dock-bar.json)
+  // plus automatic last-known-good sibling backup (.json.bak) used as a
+  // read-only fallback when the main JSON is corrupted or unreadable.
   property var dockBarConfig: ConfigStore.defaults()
   property bool dockBarConfigLoaded: false
   property bool dockBarConfigLoadFailed: false
+  property bool dockBarUsingBackup: false
+  property var dockBarBackupCfg: null
+  property string lastSyncedBackupText: ""
   property bool dockOwnershipMigrationNeeded: false
   property bool barWasActive: false
   property bool dockActivationSynced: false
@@ -1077,6 +1082,7 @@ Item {
   property bool legacyHideSettingsButton: false
   property bool settingsWidgetSeedAttempted: false
   readonly property string dockBarConfigPath: omarchyConfigDir + "/" + ConfigStore.CONFIG_FILENAME
+  readonly property string dockBarBackupPath: omarchyConfigDir + "/" + ConfigStore.BACKUP_FILENAME
 
   FileView {
     id: shellConfigSnapshotFile
@@ -1160,6 +1166,15 @@ Item {
     Util.execArgv(["omarchy-shell", "shell", "rescanPlugins"])
   }
 
+  function maybeSyncDockBarBackup(cfg) {
+    const ser = ConfigStore.serializeResult(cfg)
+    if (!ser.ok) return
+    root.dockBarBackupCfg = ser.config
+    if (ser.text === root.lastSyncedBackupText) return
+    root.lastSyncedBackupText = ser.text
+    dockBarBackupFile.setText(ser.text)
+  }
+
   function persistDockBarConfig(nextCfg) {
     // Never overwrite an existing config file on disk while initial loading
     // has not completed or after a read/parse error on that file, and reject
@@ -1169,6 +1184,7 @@ Item {
     if (!res.ok) return false
     root.dockBarConfig = res.config
     dockBarConfigFile.setText(res.text)
+    root.maybeSyncDockBarBackup(res.config)
     return true
   }
 
@@ -1209,6 +1225,32 @@ Item {
   onShellChanged: Qt.callLater(root.maybeSeedSettingsWidget)
 
   FileView {
+    id: dockBarBackupFile
+    path: root.dockBarBackupPath
+    blockLoading: true
+    watchChanges: false
+    atomicWrites: true
+    printErrors: false
+    onLoaded: {
+      const rawText = String(text() || "")
+      const res = ConfigStore.parseJsonResult(rawText)
+      if (!res.ok) {
+        root.dockBarBackupCfg = null
+        return
+      }
+      root.dockBarBackupCfg = res.config
+      root.lastSyncedBackupText = rawText
+      if (root.dockBarConfigLoadFailed && !root.dockBarUsingBackup) {
+        root.dockBarConfig = res.config
+        root.dockBarUsingBackup = true
+      }
+    }
+    onLoadFailed: {
+      root.dockBarBackupCfg = null
+    }
+  }
+
+  FileView {
     id: dockBarConfigFile
     path: root.dockBarConfigPath
     blockLoading: true
@@ -1220,16 +1262,26 @@ Item {
       const res = ConfigStore.parseJsonResult(rawText)
       if (!res.ok) {
         // Preserve the existing file on disk when parsing fails (malformed,
-        // empty/truncated, or oversized JSON): keep running in-memory without
-        // overwriting the saved file at startup or on reload.
+        // empty/truncated, or oversized JSON): keep running in-memory from
+        // the last-known-good config or .bak backup without overwriting the
+        // broken main file.
         root.dockBarConfigLoadFailed = true
         if (!root.dockBarConfigLoaded) {
-          root.dockBarConfig = ConfigStore.defaults()
+          if (root.dockBarBackupCfg !== null) {
+            root.dockBarConfig = root.dockBarBackupCfg
+            root.dockBarUsingBackup = true
+          } else {
+            root.dockBarConfig = ConfigStore.defaults()
+            root.dockBarUsingBackup = false
+          }
           root.dockBarConfigLoaded = true
+        } else {
+          root.dockBarUsingBackup = true
         }
         return
       }
       root.dockBarConfigLoadFailed = false
+      root.dockBarUsingBackup = false
       const parsed = res.raw
       if (parsed.showSettingsButton === false) {
         root.legacyHideSettingsButton = true
@@ -1237,6 +1289,11 @@ Item {
       root.dockOwnershipMigrationNeeded = (parsed.standaloneDockManaged === undefined)
       root.dockBarConfig = res.config
       root.dockBarConfigLoaded = true
+      // Keep the previous clean .bak untouched if manual edits required
+      // sanitization, so the user can still restore their clean backup.
+      if (!res.sanitized) {
+        root.maybeSyncDockBarBackup(res.config)
+      }
       Qt.callLater(root.maybeSeedSettingsWidget)
       Qt.callLater(root.scheduleMergedDockSync)
     }
@@ -1244,15 +1301,24 @@ Item {
       const isMissing = (error === FileViewError.FileNotFound)
       if (!isMissing) {
         // Existing file could not be read (permission/IO error): preserve it
-        // on disk and pause writes until a clean reload succeeds.
+        // on disk and run from last-known-good backup/memory until fixed.
         root.dockBarConfigLoadFailed = true
         if (!root.dockBarConfigLoaded) {
-          root.dockBarConfig = ConfigStore.defaults()
+          if (root.dockBarBackupCfg !== null) {
+            root.dockBarConfig = root.dockBarBackupCfg
+            root.dockBarUsingBackup = true
+          } else {
+            root.dockBarConfig = ConfigStore.defaults()
+            root.dockBarUsingBackup = false
+          }
           root.dockBarConfigLoaded = true
+        } else {
+          root.dockBarUsingBackup = true
         }
         return
       }
       root.dockBarConfigLoadFailed = false
+      root.dockBarUsingBackup = false
       root.dockBarConfig = ConfigStore.defaults()
       root.dockBarConfigLoaded = true
       Qt.callLater(root.maybeSeedSettingsWidget)

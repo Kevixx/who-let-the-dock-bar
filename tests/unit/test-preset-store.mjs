@@ -451,3 +451,64 @@ test("feature-only presets (dock, search, appGrid) apply cleanly and dock-only u
   assert.equal(gRes.cfg.dockEnabled, false); // dock untouched
   assert.equal(gRes.cfg.backgroundColor, "#27272A"); // bar styling untouched
 });
+
+test("parseLibraryResult detects manipulated presets JSON, typo'd root keys, and dropped broken entries", () => {
+  assert.equal(PresetStore.PRESETS_BACKUP_FILENAME, "who-let-the-dock-bar-presets.json.bak");
+
+  // Clean serialized library has zero warnings and zero dropped entries.
+  const { cfg: studioCfg } = buildSampleStudioConfig();
+  const captured = PresetStore.capturePreset(studioCfg, {
+    name: "Clean Preset",
+    categories: PresetStore.CATEGORIES,
+    scopeMode: "all",
+    barPosition: "top"
+  }, ConfigStore);
+  const lib = PresetStore.upsertPreset(PresetStore.emptyLibrary(), captured, ConfigStore).library;
+  const ser = PresetStore.serializeLibraryResult(lib, ConfigStore);
+  assert.equal(ser.ok, true);
+  const cleanParsed = PresetStore.parseLibraryResult(ser.text, ConfigStore);
+  assert.equal(cleanParsed.ok, true);
+  assert.equal(cleanParsed.droppedPresets, 0);
+  assert.equal(cleanParsed.sanitized, false);
+
+  // Typo'd root property ("preset" instead of "presets") or wrong type is rejected
+  // as invalid_root rather than silently loading an empty library and overwriting the file.
+  assert.equal(PresetStore.parseLibraryResult(JSON.stringify({ version: 1, preset: [captured] }), ConfigStore).error, "invalid_root");
+  assert.equal(PresetStore.parseLibraryResult(JSON.stringify({ version: 1, presets: "oops" }), ConfigStore).error, "invalid_root");
+
+  // Mixed valid + corrupted presets keeps valid entries and reports droppedPresets.
+  const mixed = PresetStore.parseLibraryResult(JSON.stringify({
+    version: 1,
+    presets: [
+      captured,
+      { id: "", name: "No ID", categories: ["barStyling"] },
+      { id: "broken-2", name: "No Categories", categories: ["nonexistent"] },
+      null
+    ]
+  }), ConfigStore);
+  assert.equal(mixed.ok, true);
+  assert.equal(mixed.library.presets.length, 1);
+  assert.equal(mixed.droppedPresets, 3);
+  assert.equal(mixed.sanitized, true);
+
+  // Valid preset with clamped hostile values reports sanitized: true, droppedPresets: 0.
+  const clamped = PresetStore.parseLibraryResult(JSON.stringify({
+    version: 1,
+    presets: [{
+      id: "clamped-1",
+      name: "Clamped",
+      categories: ["barStyling"],
+      scopeMode: "all",
+      data: {
+        global: { heightPercent: 999, backgroundColor: "bad-color" },
+        main: { style: {} },
+        islands: []
+      }
+    }]
+  }), ConfigStore);
+  assert.equal(clamped.ok, true);
+  assert.equal(clamped.droppedPresets, 0);
+  assert.equal(clamped.sanitized, true);
+  assert.equal(clamped.library.presets[0].data.global.heightPercent, 40);
+  assert.equal(clamped.library.presets[0].data.global.backgroundColor, "");
+});

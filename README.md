@@ -108,9 +108,15 @@ o.bind("SUPER + CTRL + ALT + 2", "Toggle Island 2", "omarchy-shell io.github.kev
 -- who-let-the-dock-bar:end
 ```
 
-### Configuration File
+### Configuration Files & Automatic Recovery
 
-All customization options are stored in `~/.config/omarchy/who-let-the-dock-bar.json` (kept strictly within the 64 KB read budget, preserving the existing file if loading ever fails) and hot-reload on save:
+All customization files are listed under **Config Files** in Studio Settings (with copyable paths, live health status, reload, backup restore, and repair actions):
+
+- **Studio config (styling, placement, behavior, islands, dock, search & app grid):** `~/.config/omarchy/who-let-the-dock-bar.json` (kept within 64 KB; automatic sibling backup at `~/.config/omarchy/who-let-the-dock-bar.json.bak`).
+- **Saved presets library:** `~/.config/omarchy/who-let-the-dock-bar-presets.json` (kept within 256 KB; automatic sibling backup at `~/.config/omarchy/who-let-the-dock-bar-presets.json.bak`).
+- **Managed Hyprland shortcuts:** `~/.config/hypr/bindings.lua` (strictly between `-- who-let-the-dock-bar:start` and `-- who-let-the-dock-bar:end`).
+
+Broken or corrupted JSON files are never silently overwritten — bars and presets fall back to their `.json.bak` auto-backup (or defaults) until you fix, restore, or reset them. Valid JSON with out-of-range or invalid fields is safely clamped on load, and typos or malformed lines inside the `bindings.lua` managed block are flagged in Settings with one-click block repair that leaves your personal bindings untouched:
 
 ```json
 {
@@ -178,8 +184,8 @@ All customization options are stored in `~/.config/omarchy/who-let-the-dock-bar.
 
 ```text
 ├── Bar.qml, SettingsPanel.qml, BarWidget.qml   # Omarchy plugin entry points
-├── components/                                  # Reusable QML UI (DockStrip, BarAppGrid, BarSearchPill, BarSearchOverlay, DefaultBrowserProbe, DesktopAppScreen, ColorPickerField, BarBorderOverlay)
-├── lib/                                         # Pure JS logic (ConfigStore, BarModel, DockLogic, AppSearch, SearchEngine, OmarchySettingsSearch, DesktopGridLogic, ShortcutHelper)
+├── components/                                  # Reusable QML UI (DockStrip, BarAppGrid, BarSearchPill, BarSearchOverlay, DefaultBrowserProbe, DesktopAppScreen, ColorPickerField, BarBorderOverlay, PresetsPane, ConfigFilesPane)
+├── lib/                                         # Pure JS logic (ConfigStore, PresetStore, BarModel, DockLogic, AppSearch, SearchEngine, OmarchySettingsSearch, DesktopGridLogic, ShortcutHelper)
 ├── i18n/                                        # Translation catalogs
 ├── tests/                                       # Unit, offscreen Qt 6 QML & Omarchy compatibility tests
 ├── AGENTS.md                                    # Engineering guide, SOLID rules & upgrade playbook
@@ -204,7 +210,7 @@ omarchy plugin remove io.github.kevixx.who-let-the-dock-bar
 Optional cleanup:
 
 - Re-enable the stock dock if you hid it: `omarchy dock visibility first-app`
-- Remove your saved settings file: `rm -f ~/.config/omarchy/who-let-the-dock-bar.json`
+- Remove your saved settings and preset files: `rm -f ~/.config/omarchy/who-let-the-dock-bar.json ~/.config/omarchy/who-let-the-dock-bar.json.bak ~/.config/omarchy/who-let-the-dock-bar-presets.json ~/.config/omarchy/who-let-the-dock-bar-presets.json.bak`
 - If you applied a managed shortcut, remove the `-- who-let-the-dock-bar:start` … `-- who-let-the-dock-bar:end` block from `~/.config/hypr/bindings.lua`.
 
 ## License
