@@ -225,6 +225,12 @@ test("presets avoid occupied stock Omarchy bindings like SUPER+K, SUPER+F, SUPER
       assert.equal(ShortcutHelper.combosEqual(preset, busy), false, `SEARCH_PRESET ${preset} collides with stock Omarchy ${busy}`);
     }
   }
+  for (const preset of ShortcutHelper.DESKTOP_APPS_PRESETS) {
+    assert.ok(ShortcutHelper.sanitizeCombo(preset), `Invalid DESKTOP_APPS_PRESET: ${preset}`);
+    for (const busy of occupiedStock) {
+      assert.equal(ShortcutHelper.combosEqual(preset, busy), false, `DESKTOP_APPS_PRESET ${preset} collides with stock Omarchy ${busy}`);
+    }
+  }
   for (const preset of ShortcutHelper.ISLAND_PRESETS) {
     assert.ok(ShortcutHelper.sanitizeCombo(preset), `Invalid ISLAND_PRESET: ${preset}`);
     for (const busy of occupiedStock) {
@@ -258,7 +264,7 @@ test("presets avoid occupied stock Omarchy bindings like SUPER+K, SUPER+F, SUPER
     };
     walk(bindingsDir);
 
-    for (const preset of [...ShortcutHelper.SEARCH_PRESETS, ...ShortcutHelper.ISLAND_PRESETS, ...ShortcutHelper.PRESETS.slice(1)]) {
+    for (const preset of [...ShortcutHelper.SEARCH_PRESETS, ...ShortcutHelper.DESKTOP_APPS_PRESETS, ...ShortcutHelper.ISLAND_PRESETS, ...ShortcutHelper.PRESETS.slice(1)]) {
       const spec = ShortcutHelper.comboToSpec(preset);
       assert.ok(spec, `Expected valid spec for ${preset}`);
       assert.equal(stockSigs.has(spec.sig), false, `Preset ${preset} collides with stock Omarchy default/hypr/bindings`);
@@ -356,27 +362,161 @@ test("parseHyprlandBindsJson and findLiveBindingConflict detect live keysym, key
   assert.equal(ShortcutHelper.detectSearchBinding(s2.content), "SHIFT + SUPER + SPACE");
 });
 
-test("conflictOwnerKey and isConflictConfirmed re-prompt whenever the live conflict owner changes", () => {
-  const initial = { combo: "SUPER + K", sig: "64:K", actions: ["Keybindings"], summary: "Keybindings", isExternal: true };
-  const sameOwner = { combo: "SUPER + K", sig: "64:K", actions: ["Keybindings"], summary: "Keybindings", isExternal: true };
-  const differentOwner = { combo: "SUPER + K", sig: "64:K", actions: ["Launcher"], summary: "Launcher", isExternal: true };
-  const addedOwner = { combo: "SUPER + K", sig: "64:K", actions: ["Keybindings", "Clipboard"], summary: "Keybindings / Clipboard", isExternal: true };
-  const multiA = { combo: "SUPER + K", sig: "64:K", actions: ["Clipboard", "Keybindings"], summary: "Clipboard / Keybindings", isExternal: true };
-  const otherChord = { combo: "SUPER + F", sig: "64:F", actions: ["Keybindings"], summary: "Keybindings", isExternal: true };
+test("conflictOwnerKey and isConflictConfirmed compare stable binding details and re-prompt when changed or ambiguous", () => {
+  const mkConflict = (binds, combo = "SUPER + K", opts = {}) => {
+    const parsed = ShortcutHelper.parseHyprlandBindsJson(JSON.stringify(binds));
+    assert.equal(parsed.ok, true);
+    return ShortcutHelper.findLiveBindingConflict(parsed.bindsBySig, combo, {
+      currentOwnCombo: "",
+      ownActionNames: ["Search Bar"],
+      ...opts
+    });
+  };
+
+  const initial = mkConflict([
+    { modmask: 64, key: "K", keycode: 0, description: "Keybindings", dispatcher: "HL.Dispatcher(exec_cmd)", arg: "10", submap: "", mouse: false }
+  ]);
+  const sameOwner = mkConflict([
+    { modmask: 64, key: "K", keycode: 0, description: "Keybindings", dispatcher: "HL.Dispatcher(exec_cmd)", arg: "10", submap: "", mouse: false }
+  ]);
+  const differentOwner = mkConflict([
+    { modmask: 64, key: "K", keycode: 0, description: "Launcher", dispatcher: "HL.Dispatcher(exec_cmd)", arg: "20", submap: "", mouse: false }
+  ]);
+  const addedOwner = mkConflict([
+    { modmask: 64, key: "K", keycode: 0, description: "Keybindings", dispatcher: "HL.Dispatcher(exec_cmd)", arg: "10", submap: "", mouse: false },
+    { modmask: 64, key: "K", keycode: 0, description: "Clipboard", dispatcher: "HL.Dispatcher(exec_cmd)", arg: "21", submap: "", mouse: false }
+  ]);
+  const multiReordered = mkConflict([
+    { modmask: 64, key: "K", keycode: 0, description: "Clipboard", dispatcher: "HL.Dispatcher(exec_cmd)", arg: "21", submap: "", mouse: false },
+    { modmask: 64, key: "K", keycode: 0, description: "Keybindings", dispatcher: "HL.Dispatcher(exec_cmd)", arg: "10", submap: "", mouse: false }
+  ]);
+  const otherChord = mkConflict([
+    { modmask: 64, key: "F", keycode: 0, description: "Keybindings", dispatcher: "HL.Dispatcher(exec_cmd)", arg: "10", submap: "", mouse: false }
+  ], "SUPER + F");
 
   // Free chord always proceeds; unconfirmed conflict always prompts.
   assert.equal(ShortcutHelper.isConflictConfirmed(null, null), true);
   assert.equal(ShortcutHelper.isConflictConfirmed(null, initial), true);
   assert.equal(ShortcutHelper.isConflictConfirmed(initial, null), false);
 
-  // Exact same owner set (even if returned in a different order) stays confirmed.
+  // Exact same live binding details (even in different array order) stay confirmed.
   assert.equal(ShortcutHelper.isConflictConfirmed(sameOwner, initial), true);
-  assert.equal(ShortcutHelper.isConflictConfirmed(multiA, addedOwner), true);
-  assert.equal(ShortcutHelper.conflictOwnerKey(multiA), ShortcutHelper.conflictOwnerKey(addedOwner));
+  assert.equal(ShortcutHelper.isConflictConfirmed(multiReordered, addedOwner), true);
+  assert.equal(ShortcutHelper.conflictOwnerKey(multiReordered), ShortcutHelper.conflictOwnerKey(addedOwner));
 
-  // Owner replacement, additional binding appearing on the same chord, or chord mismatch MUST re-prompt.
+  // Owner replacement, added binding, or chord mismatch MUST re-prompt.
   assert.equal(ShortcutHelper.isConflictConfirmed(differentOwner, initial), false);
   assert.equal(ShortcutHelper.isConflictConfirmed(addedOwner, initial), false);
   assert.equal(ShortcutHelper.isConflictConfirmed(initial, addedOwner), false);
   assert.equal(ShortcutHelper.isConflictConfirmed(otherChord, initial), false);
+
+  // Shared description with different dispatcher/arg or flags MUST re-prompt.
+  const sameDescA = mkConflict([
+    { modmask: 64, key: "K", keycode: 0, description: "My Tool", dispatcher: "exec", arg: "tool-a", submap: "", mouse: false }
+  ]);
+  const sameDescB = mkConflict([
+    { modmask: 64, key: "K", keycode: 0, description: "My Tool", dispatcher: "exec", arg: "tool-b", submap: "", mouse: false }
+  ]);
+  const sameDescRelease = mkConflict([
+    { modmask: 64, key: "K", keycode: 0, description: "My Tool", dispatcher: "exec", arg: "tool-a", release: true, submap: "", mouse: false }
+  ]);
+  const sameDescTwice = mkConflict([
+    { modmask: 64, key: "K", keycode: 0, description: "My Tool", dispatcher: "exec", arg: "tool-a", submap: "", mouse: false },
+    { modmask: 64, key: "K", keycode: 0, description: "My Tool", dispatcher: "exec", arg: "tool-a", submap: "", mouse: false }
+  ]);
+  assert.equal(ShortcutHelper.isConflictConfirmed(sameDescB, sameDescA), false);
+  assert.equal(ShortcutHelper.isConflictConfirmed(sameDescRelease, sameDescA), false);
+  assert.equal(ShortcutHelper.isConflictConfirmed(sameDescTwice, sameDescA), false);
+
+  // Distinct Lua `function:` bindings both show "Custom Hyprland binding", yet
+  // differ in closure handle / arg and MUST re-prompt instead of matching labels.
+  const fnA = mkConflict([
+    { modmask: 64, key: "K", keycode: 0, description: "", dispatcher: "function: 0x5583a001", arg: "11", submap: "", mouse: false }
+  ]);
+  const fnASame = mkConflict([
+    { modmask: 64, key: "K", keycode: 0, description: "", dispatcher: "function: 0x5583a001", arg: "11", submap: "", mouse: false }
+  ]);
+  const fnB = mkConflict([
+    { modmask: 64, key: "K", keycode: 0, description: "", dispatcher: "function: 0x5583b002", arg: "12", submap: "", mouse: false }
+  ]);
+  assert.equal(fnA.summary, "Custom Hyprland binding");
+  assert.equal(fnB.summary, "Custom Hyprland binding");
+  assert.equal(ShortcutHelper.isConflictConfirmed(fnASame, fnA), true);
+  assert.equal(ShortcutHelper.isConflictConfirmed(fnB, fnA), false);
+
+  // Ambiguous live bindings (missing dispatcher/arg, bare function:, HL.Dispatcher
+  // without callback arg, or legacy label-only conflict objects) MUST always re-prompt.
+  const emptyDisp = mkConflict([
+    { modmask: 64, key: "K", keycode: 0, description: "Mystery", dispatcher: "", arg: "", submap: "", mouse: false }
+  ]);
+  const bareFn = mkConflict([
+    { modmask: 64, key: "K", keycode: 0, description: "", dispatcher: "function:", arg: "", submap: "", mouse: false }
+  ]);
+  const hlNoArg = mkConflict([
+    { modmask: 64, key: "K", keycode: 0, description: "Opaque", dispatcher: "HL.Dispatcher(exec_cmd)", arg: "", submap: "", mouse: false }
+  ]);
+  const labelOnly = { combo: "SUPER + K", sig: "64:K", actions: ["Keybindings"], summary: "Keybindings", isExternal: true };
+  assert.equal(emptyDisp.ambiguous, true);
+  assert.equal(bareFn.ambiguous, true);
+  assert.equal(hlNoArg.ambiguous, true);
+  assert.equal(ShortcutHelper.isConflictConfirmed(emptyDisp, emptyDisp), false);
+  assert.equal(ShortcutHelper.isConflictConfirmed(bareFn, bareFn), false);
+  assert.equal(ShortcutHelper.isConflictConfirmed(hlNoArg, hlNoArg), false);
+  assert.equal(ShortcutHelper.isConflictConfirmed(labelOnly, labelOnly), false);
+
+  // Own-chord ownership ambiguity: duplicate matching own descriptions or a foreign
+  // concrete exec command sharing our label MUST NOT be silently skipped.
+  const dupOwn = mkConflict([
+    { modmask: 65, key: "SPACE", keycode: 0, description: "Toggle Bar", dispatcher: "HL.Dispatcher(exec_cmd)", arg: "10", submap: "", mouse: false },
+    { modmask: 65, key: "SPACE", keycode: 0, description: "Toggle Bar", dispatcher: "HL.Dispatcher(exec_cmd)", arg: "99", submap: "", mouse: false }
+  ], "SUPER + SHIFT + SPACE", {
+    currentOwnCombo: "SUPER + SHIFT + SPACE",
+    ownActionNames: ["Toggle Bar", "Toggle top bar"],
+    ownCommand: "omarchy toggle bar"
+  });
+  assert.ok(dupOwn);
+  assert.equal(dupOwn.ambiguous, true);
+
+  const foreignSameLabel = mkConflict([
+    { modmask: 65, key: "SPACE", keycode: 0, description: "Toggle Bar", dispatcher: "exec", arg: "other-bar-toggle", submap: "", mouse: false }
+  ], "SUPER + SHIFT + SPACE", {
+    currentOwnCombo: "SUPER + SHIFT + SPACE",
+    ownActionNames: ["Toggle Bar", "Toggle top bar"],
+    ownCommand: "omarchy toggle bar"
+  });
+  assert.ok(foreignSameLabel);
+  assert.equal(foreignSameLabel.isExternal, true);
+});
+
+test("desktop apps grid toggle shortcut coexists cleanly and deduplicates with global, search, and island bindings", () => {
+  const initial = 'o.bind("SUPER + Q", "Browser", "brave")\n';
+  const s1 = ShortcutHelper.applyToggleBinding(initial, "SUPER + SHIFT + SPACE");
+  const s2 = ShortcutHelper.applySearchToggleBinding(s1.content, "SUPER + SHIFT + SLASH");
+  const s3 = ShortcutHelper.applyDesktopAppsToggleBinding(s2.content, "SUPER + CTRL + G");
+  assert.equal(s3.ok, true);
+  assert.equal(ShortcutHelper.detectToggleBinding(s3.content), "SUPER + SHIFT + SPACE");
+  assert.equal(ShortcutHelper.detectSearchBinding(s3.content), "SUPER + SHIFT + SLASH");
+  assert.equal(ShortcutHelper.detectDesktopAppsBinding(s3.content), "SUPER + CTRL + G");
+  assert.match(s3.content, /o\.bind\("SUPER \+ CTRL \+ G", "Toggle App Grid", "omarchy-shell io\.github\.kevixx\.who-let-the-dock-bar toggleDesktopApps"\)/);
+
+  // Assigning search's combo to desktopApps deduplicates search cleanly.
+  const s4 = ShortcutHelper.applyDesktopAppsToggleBinding(s3.content, "SHIFT + SUPER + SLASH");
+  assert.equal(s4.ok, true);
+  assert.equal(ShortcutHelper.detectSearchBinding(s4.content), "");
+  assert.equal(ShortcutHelper.detectDesktopAppsBinding(s4.content), "SHIFT + SUPER + SLASH");
+
+  // Reclaiming it on search clears desktopApps while keeping global intact.
+  const s5 = ShortcutHelper.applySearchToggleBinding(s4.content, "SUPER + SHIFT + SLASH");
+  assert.equal(s5.ok, true);
+  assert.equal(ShortcutHelper.detectDesktopAppsBinding(s5.content), "");
+  assert.equal(ShortcutHelper.detectSearchBinding(s5.content), "SUPER + SHIFT + SLASH");
+  assert.equal(ShortcutHelper.detectToggleBinding(s5.content), "SUPER + SHIFT + SPACE");
+
+  // Removing desktopApps binding leaves global and search untouched.
+  const s6 = ShortcutHelper.applyDesktopAppsToggleBinding(s5.content, "SUPER + CTRL + G");
+  const s7 = ShortcutHelper.removeDesktopAppsToggleBinding(s6.content);
+  assert.equal(s7.ok, true);
+  assert.equal(ShortcutHelper.detectDesktopAppsBinding(s7.content), "");
+  assert.equal(ShortcutHelper.detectSearchBinding(s7.content), "SUPER + SHIFT + SLASH");
+  assert.equal(ShortcutHelper.detectToggleBinding(s7.content), "SUPER + SHIFT + SPACE");
 });

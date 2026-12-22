@@ -24,6 +24,56 @@ Item {
   readonly property var primaryDock: bar && typeof bar.primaryDock === "function" ? bar.primaryDock() : null
   readonly property var cfg: (bar && bar.dockBarConfig) ? bar.dockBarConfig : ConfigStore.defaults()
   readonly property bool screenActive: cfg && cfg.desktopAppsEnabled === true
+  readonly property bool shouldShow: root.screenActive && (!root.bar || root.bar.desktopAppsShown !== false)
+  property bool windowMapped: shouldShow
+  property bool anyPanelInteractiveHover: false
+  readonly property bool interactiveHold: root.dragActive
+    || root.menuApp !== null
+    || root.uninstallApp !== null
+    || root.anyPanelInteractiveHover
+
+  signal userActivity()
+
+  Timer {
+    id: unmapTimer
+    interval: Math.max(20, Style.duration(180) + 20)
+    repeat: false
+    onTriggered: {
+      if (!root.shouldShow) root.windowMapped = false
+    }
+  }
+
+  function refreshInteractiveHover() {
+    const list = screenPanels ? screenPanels.instances : []
+    for (let i = 0; i < list.length; i++) {
+      if (list[i] && list[i].controlHovered) {
+        root.anyPanelInteractiveHover = true
+        return
+      }
+    }
+    root.anyPanelInteractiveHover = false
+  }
+
+  function clearPanelHovers() {
+    const list = screenPanels ? screenPanels.instances : []
+    for (let i = 0; i < list.length; i++) {
+      if (list[i]) list[i].hoveredTileId = ""
+    }
+    root.anyPanelInteractiveHover = false
+  }
+
+  onShouldShowChanged: {
+    if (root.shouldShow) {
+      unmapTimer.stop()
+      root.windowMapped = true
+    } else {
+      root.closeContextOverlays()
+      root.dragActive = false
+      root.clearPanelHovers()
+      if (Style.duration(180) <= 0) root.windowMapped = false
+      else unmapTimer.restart()
+    }
+  }
 
   property var configuredHiddenEntryIds: ({})
   property var shellPinnedIds: ({})
@@ -130,6 +180,94 @@ Item {
     root.liveOrder = reconciled.orderedIds
   }
 
+  function appForId(appId) {
+    const list = root.installedApps || []
+    for (let i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id === appId) return list[i]
+    }
+    return null
+  }
+
+  function clearAllPersistedFilters() {
+    const list = screenPanels ? screenPanels.instances : []
+    for (let i = 0; i < list.length; i++) {
+      if (list[i]) list[i].persistedFilterQuery = ""
+    }
+  }
+
+  // Returns `{ anchor, initialQuery }` when the user is currently viewing the
+  // Wallpaper App Grid on the target (or focused) monitor with grid search enabled,
+  // so clicking the bar search icon or pressing the search shortcut expands the
+  // appgrid search pill directly instead of opening the standalone overlay.
+  function activeGridSearchContext(preferredScreen) {
+    if (!root.shouldShow) return null
+    const list = screenPanels ? screenPanels.instances : []
+    if (list.length === 0) return null
+    const targetName = preferredScreen && preferredScreen.name
+      ? String(preferredScreen.name)
+      : (Hyprland.focusedMonitor && Hyprland.focusedMonitor.name ? String(Hyprland.focusedMonitor.name) : "")
+    let panel = null
+    for (let i = 0; i < list.length; i++) {
+      const candidate = list[i]
+      if (!candidate) continue
+      if (targetName && candidate.targetScreenName === targetName) {
+        panel = candidate
+        break
+      }
+    }
+    if (!panel && !targetName && list.length === 1) panel = list[0]
+    if (!panel || !panel.visible || !panel.searchEnabled) return null
+    if (panel.workspaceOccupied || panel.specialOpen) return null
+    const anchor = panel.buildSearchAnchor()
+    if (!anchor) return null
+    return {
+      anchor: anchor,
+      initialQuery: panel.persistedFilterQuery || ""
+    }
+  }
+
+  // Called when the user clicks outside BarSearchOverlay's card on the backdrop:
+  //   - Left-click directly on a filtered app tile launches it in 1 click and clears filter.
+  //   - Right-click on a filtered app tile keeps the filter and opens its context menu.
+  //   - Clicking empty wallpaper space closes the overlay while preserving the typed
+  //     filter on the grid so the user can browse, scroll, or click any matching app.
+  function handleBackdropClick(targetScreen, screenX, screenY, button, query) {
+    if (!root.shouldShow || !targetScreen) return ""
+    const name = String(targetScreen.name || "")
+    const list = screenPanels ? screenPanels.instances : []
+    let panel = null
+    for (let i = 0; i < list.length; i++) {
+      if (list[i] && list[i].targetScreenName === name) {
+        panel = list[i]
+        break
+      }
+    }
+    if (!panel || !panel.searchEnabled || !panel.syncsWithSearchOverlay) return ""
+    const cleanQuery = String(query || "").trim()
+    const hitIdx = panel.hitTestTileAt(screenX, screenY)
+    if (hitIdx >= 0 && hitIdx < panel.displayOrder.length) {
+      const appItem = root.appForId(panel.displayOrder[hitIdx])
+      if (appItem && appItem.entry) {
+        if (button === Qt.RightButton) {
+          panel.persistedFilterQuery = cleanQuery
+          const pt = Qt.point(screenX, screenY)
+          const scr = panel.resolvedScreen
+          Qt.callLater(function() { root.openContextMenu(appItem, scr, pt) })
+          return "context-menu"
+        }
+        panel.persistedFilterQuery = ""
+        root.launchEntry(appItem.entry)
+        return "launched"
+      }
+    }
+    if (cleanQuery.length > 0) {
+      panel.persistedFilterQuery = cleanQuery
+      return "persisted"
+    }
+    panel.persistedFilterQuery = ""
+    return ""
+  }
+
   function arraysEqual(a, b) {
     if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
     for (let i = 0; i < a.length; i++) {
@@ -160,6 +298,7 @@ Item {
 
   function launchEntry(entry) {
     if (!entry) return
+    root.clearPanelHovers()
     root.noteExternalLaunch()
     const dock = root.primaryDock
     if (dock && typeof dock.launchEntry === "function") {
@@ -340,22 +479,38 @@ Item {
         required property var modelData
         readonly property string targetScreenName: String(modelData || "")
 
-        readonly property var resolvedScreen: root.bar && typeof root.bar.screenByName === "function"
-          ? root.bar.screenByName(targetScreenName)
-          : null
+        readonly property var resolvedScreen: root.bar && typeof root.bar.exactScreenByName === "function"
+          ? root.bar.exactScreenByName(targetScreenName)
+          : (root.bar && typeof root.bar.screenByName === "function"
+            ? root.bar.screenByName(targetScreenName)
+            : null)
 
         screen: resolvedScreen
-        visible: resolvedScreen !== null && root.screenActive
+        visible: resolvedScreen !== null && root.windowMapped
         color: "transparent"
         WlrLayershell.namespace: "omarchy-desktop-apps"
         WlrLayershell.layer: WlrLayer.Bottom
         // When the grid search bar is enabled, keep WlrKeyboardFocus.OnDemand so
         // normal windows never lose focus while clicking the desktop or landing
         // on an empty workspace lets typing immediately launch multifunctional search.
-        WlrLayershell.keyboardFocus: !panel.searchEnabled || panel.panelDragging || root.menuApp !== null || root.uninstallApp !== null
+        // Never flip keyboardFocus during panelDragging — changing layer-shell
+        // keyboard interactivity mid-drag cancels the active pointer grab.
+        WlrLayershell.keyboardFocus: !root.shouldShow || !panel.searchEnabled || root.menuApp !== null || root.uninstallApp !== null
           ? WlrKeyboardFocus.None
           : (panel.typeFocusPriming ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.OnDemand)
         exclusionMode: ExclusionMode.Ignore
+
+        property string hoveredTileId: ""
+        readonly property bool controlHovered: root.shouldShow && (
+          hoveredTileId.length > 0
+          || searchPillMouse.containsMouse
+          || pillClearMouse.containsMouse
+          || verticalScrollMouse.containsMouse
+          || verticalScrollMouse.dragging
+          || pageDotsHover.hovered
+        )
+        onControlHoveredChanged: root.refreshInteractiveHover()
+        Component.onDestruction: Qt.callLater(root.refreshInteractiveHover)
 
         anchors {
           top: true
@@ -365,6 +520,11 @@ Item {
         }
 
         readonly property bool searchEnabled: !!(root.cfg && root.cfg.desktopAppsSearchEnabled)
+        readonly property string searchPosition: root.cfg ? root.cfg.desktopAppsSearchPosition : "top"
+        readonly property bool searchAtBottom: searchPosition === "bottom"
+        readonly property bool searchFixed: !!(root.cfg && root.cfg.desktopAppsSearchFixed)
+        readonly property bool scrollbarOnLeft: !!(root.cfg && root.cfg.desktopAppsScrollbarPosition === "left")
+        readonly property bool pageIndicatorAtTop: !!(root.cfg && root.cfg.desktopAppsPageIndicatorPosition === "top")
         readonly property bool overlayAnchoredHere: !!(root.bar && root.bar.searchOverlayAnchorScreen === targetScreenName)
         readonly property var monitor: panel.resolvedScreen ? Hyprland.monitorFor(panel.resolvedScreen) : null
         readonly property var workspace: monitor ? monitor.activeWorkspace : null
@@ -379,17 +539,67 @@ Item {
           return false
         }
         readonly property bool monitorFocused: !!(monitor && Hyprland.focusedMonitor && monitor.name === Hyprland.focusedMonitor.name)
-        readonly property bool anyModalOpen: !!(root.menuApp || root.uninstallApp || (root.bar && (root.bar.searchOverlayOpened || root.bar.appGridOpened || root.bar.activePopout !== null)))
-        readonly property bool emptyDesktopFocused: panel.searchEnabled && panel.visible
+        readonly property bool anyModalOpen: !!(root.menuApp || root.uninstallApp || (root.bar && (
+          root.bar.sessionLocked
+          || root.bar.searchOverlayOpened
+          || root.bar.appGridOpened
+          || root.bar.activePopout !== null
+          || (root.bar.shell && typeof root.bar.shell.isOpen === "function" && root.bar.shell.isOpen(ConfigStore.PLUGIN_ID))
+        )))
+        readonly property bool emptyDesktopFocused: root.shouldShow && panel.searchEnabled && panel.visible
           && !panel.panelDragging && !panel.anyModalOpen && !root.launchCooldownActive
           && panel.monitorFocused && panel.workspaceId >= 0 && !panel.workspaceOccupied && !panel.specialOpen
         property bool typeFocusPriming: false
+
+        // Live-sync with BarSearchOverlay so typing in the multifunctional search
+        // bar dynamically filters and glides matching apps on the wallpaper grid,
+        // and preserve the filter after clicking outside so matching icons stay clickable.
+        property string persistedFilterQuery: ""
+        readonly property bool syncsWithSearchOverlay: panel.searchEnabled
+          && !!(root.bar && root.bar.searchOverlayOpened)
+          && (panel.overlayAnchoredHere || (panel.monitorFocused && !panel.workspaceOccupied && !panel.specialOpen))
+        readonly property string liveOverlayQuery: syncsWithSearchOverlay && root.bar
+          ? String(root.bar.searchOverlayQuery || "").trim()
+          : ""
+        readonly property string activeSearchQuery: syncsWithSearchOverlay
+          ? liveOverlayQuery
+          : (panel.searchEnabled ? persistedFilterQuery.trim() : "")
+        readonly property bool isFiltering: activeSearchQuery.length > 0
+        readonly property var displayOrder: isFiltering
+          ? DesktopGridLogic.filterAppOrder(root.installedApps, root.slotIndexMap, activeSearchQuery, AppSearch.fuzzyScore)
+          : root.liveOrder
+        readonly property var displaySlotMap: isFiltering
+          ? DesktopGridLogic.indexMapFromOrder(displayOrder)
+          : root.slotIndexMap
+        property real preFilterContentY: 0
+        property int preFilterPage: 0
+
+        function hitTestTileAt(screenX, screenY) {
+          return DesktopGridLogic.hitTestTileIndex(
+            screenX,
+            screenY,
+            panel.metrics,
+            panel.scrollDirection,
+            flick.contentX,
+            flick.contentY,
+            panel.verticalTopPad,
+            viewport.x,
+            viewport.y,
+            viewport.width,
+            viewport.height,
+            panel.displayOrder.length
+          )
+        }
+
+        onSearchEnabledChanged: {
+          if (!panel.searchEnabled) panel.persistedFilterQuery = ""
+        }
 
         readonly property string scrollDirection: root.cfg ? root.cfg.desktopAppsScrollDirection : "horizontal"
         readonly property bool isVertical: scrollDirection === "vertical"
         readonly property string tileStyle: root.cfg ? root.cfg.desktopAppsTileStyle : "clean"
         readonly property var metrics: DesktopGridLogic.computeGridMetrics(panel.width, panel.height, root.cfg)
-        readonly property int totalApps: root.liveOrder.length
+        readonly property int totalApps: displayOrder.length
         readonly property int pageCount: DesktopGridLogic.computePageCount(totalApps, metrics.columns, metrics.rows)
         readonly property int verticalContentHeight: DesktopGridLogic.computeVerticalContentHeight(totalApps, metrics)
         // In vertical scroll mode, pad inside the full-height Flickable canvas
@@ -397,22 +607,39 @@ Item {
         // cleanly past the floating search bar without being sliced mid-screen.
         readonly property int verticalTopPad: isVertical ? metrics.gridOffsetY : 0
         readonly property int verticalBottomPad: isVertical
-          ? Math.max(metrics.marginBottom, Math.max(0, panel.height - (metrics.gridOffsetY + metrics.gridHeight)))
+          ? Math.max(
+              metrics.marginBottom,
+              (panel.searchEnabled && panel.searchAtBottom)
+                ? Math.max(0, panel.height - (metrics.searchBarY - metrics.searchBarGap))
+                : 0,
+              Math.max(0, panel.height - (metrics.gridOffsetY + metrics.gridHeight))
+            )
           : 0
+
+        function buildSearchAnchor() {
+          if (!panel.searchEnabled || panel.metrics.searchBarWidth <= 0 || panel.metrics.searchBarHeight <= 0) {
+            return null
+          }
+          const anchorY = (searchPill.visible && searchPill.effectiveY >= 0 && searchPill.effectiveY + searchPill.height <= panel.height)
+            ? searchPill.effectiveY
+            : panel.metrics.searchBarY
+          return {
+            screenName: panel.targetScreenName,
+            position: panel.searchPosition,
+            x: panel.metrics.searchBarX,
+            y: anchorY,
+            width: panel.metrics.searchBarWidth,
+            height: panel.metrics.searchBarHeight
+          }
+        }
 
         function openSearchFromGrid(initialQuery) {
           if (!root.bar) return
-          const anchor = searchPill.visible ? ({
-            screenName: panel.targetScreenName,
-            x: searchPill.x,
-            y: searchPill.y,
-            width: searchPill.width,
-            height: searchPill.height
-          }) : null
+          const anchor = panel.buildSearchAnchor()
           if (typeof root.bar.openSearchOverlayAt === "function") {
             root.bar.openSearchOverlayAt(anchor, initialQuery || "")
           } else if (typeof root.bar.toggleSearchOverlay === "function") {
-            root.bar.toggleSearchOverlay()
+            root.bar.toggleSearchOverlay(panel.resolvedScreen)
           }
         }
 
@@ -427,6 +654,29 @@ Item {
             emptyDesktopSettleTimer.restart()
           } else {
             panel.cancelTypeFocusPrime()
+          }
+        }
+
+        onIsFilteringChanged: {
+          if (panel.isFiltering) {
+            panel.preFilterContentY = flick.contentY
+            panel.preFilterPage = panel.currentPage
+            if (panel.isVertical) flick.contentY = 0
+            else panel.goToPage(0, true)
+          } else {
+            if (panel.isVertical) {
+              const maxScroll = Math.max(0, flick.contentHeight - flick.height)
+              flick.contentY = Math.max(0, Math.min(maxScroll, panel.preFilterContentY))
+            } else {
+              panel.goToPage(panel.preFilterPage, true)
+            }
+          }
+        }
+
+        onActiveSearchQueryChanged: {
+          if (panel.isFiltering) {
+            if (panel.isVertical) flick.contentY = 0
+            else panel.goToPage(0, true)
           }
         }
 
@@ -445,6 +695,7 @@ Item {
           if (panel.isVertical) return
           const clamped = Math.max(0, Math.min(panel.pageCount - 1, Math.floor(pageIndex)))
           panel.currentPage = clamped
+          if (!instant) root.userActivity()
           const targetX = clamped * flick.width
           pageSnapAnim.stop()
           if (instant || Style.duration(240) === 0) {
@@ -642,6 +893,11 @@ Item {
         Item {
           id: panelRoot
           anchors.fill: parent
+          opacity: root.shouldShow ? 1 : 0
+
+          Behavior on opacity {
+            NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic }
+          }
 
           // Keyboard catcher on the wallpaper app screen: typing any printable
           // character opens BarSearchOverlay directly over the search pill with
@@ -671,11 +927,23 @@ Item {
                 }
                 return
               }
+              if (event.key === Qt.Key_Escape && panel.persistedFilterQuery.length > 0) {
+                panel.persistedFilterQuery = ""
+                event.accepted = true
+                return
+              }
+              if (event.key === Qt.Key_Backspace && panel.persistedFilterQuery.length > 0) {
+                const trimmed = panel.persistedFilterQuery.slice(0, -1)
+                panel.persistedFilterQuery = trimmed
+                panel.openSearchFromGrid(trimmed)
+                event.accepted = true
+                return
+              }
               const hasForbiddenMod = !!(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
               const ch = SearchEngine.extractTypeToSearchText(event.text, hasForbiddenMod)
               if (!ch) return
               event.accepted = true
-              panel.openSearchFromGrid(ch)
+              panel.openSearchFromGrid(panel.persistedFilterQuery + ch)
             }
           }
 
@@ -698,6 +966,7 @@ Item {
             target: null
             onWheel: function(event) {
               if (panel.panelDragging) return
+              root.userActivity()
               if (panel.isVertical) {
                 if (flick.contentHeight > flick.height + 1) scrollRevealTimer.restart()
                 Util.wheelScroll(flick, event, Math.max(Style.space(96), Math.round(panel.metrics.cellHeight * 1.1)))
@@ -723,13 +992,21 @@ Item {
           }
 
           // --- Multifunctional Search Trigger Pill ---
-          // Lightweight read-only pill on WlrLayer.Bottom; clicking expands the
-          // single BarSearchOverlay directly over this pill's exact coordinates.
+          // When unpinned in vertical scroll mode, sits at the very top (above row 0)
+          // or very bottom (below the last row, reached by scrolling all the way down);
+          // when desktopAppsSearchFixed is on, stays pinned at the chosen edge.
           Rectangle {
             id: searchPill
+            readonly property real maxVerticalScroll: Math.max(0, flick.contentHeight - flick.height)
+            readonly property real effectiveY: (!panel.isVertical || panel.searchFixed)
+              ? panel.metrics.searchBarY
+              : (panel.searchAtBottom
+                ? (panel.metrics.searchBarY + (maxVerticalScroll - flick.contentY))
+                : (panel.metrics.searchBarY - flick.contentY))
             visible: panel.searchEnabled && panel.metrics.searchBarWidth > 0 && panel.metrics.searchBarHeight > 0
+              && effectiveY + height > 0 && effectiveY < panelRoot.height
             x: panel.metrics.searchBarX
-            y: panel.metrics.searchBarY
+            y: effectiveY
             width: panel.metrics.searchBarWidth
             height: panel.metrics.searchBarHeight
             radius: Math.round(height / 2)
@@ -761,7 +1038,7 @@ Item {
               anchors.verticalCenter: parent.verticalCenter
               text: "󰍉"
               textFormat: Text.PlainText
-              color: searchPillMouse.containsMouse
+              color: (searchPillMouse.containsMouse || panel.persistedFilterQuery.length > 0)
                 ? Commons.Color.accent
                 : Util.alpha(Commons.Color.popups.text, 0.80)
               font.family: Style.font.family
@@ -771,13 +1048,17 @@ Item {
             Text {
               anchors.left: searchGlyph.right
               anchors.leftMargin: Style.space(10)
-              anchors.right: parent.right
-              anchors.rightMargin: Style.space(14)
+              anchors.right: searchPillRightControls.visible ? searchPillRightControls.left : parent.right
+              anchors.rightMargin: searchPillRightControls.visible ? Style.space(8) : Style.space(14)
               anchors.verticalCenter: parent.verticalCenter
-              text: strings.t("searchOverlayPlaceholder")
+              text: panel.persistedFilterQuery.length > 0
+                ? panel.persistedFilterQuery
+                : strings.t("searchOverlayPlaceholder")
               textFormat: Text.PlainText
               elide: Text.ElideRight
-              color: Util.alpha(Commons.Color.popups.text, searchPillMouse.containsMouse ? 0.78 : 0.56)
+              color: panel.persistedFilterQuery.length > 0
+                ? Commons.Color.popups.text
+                : Util.alpha(Commons.Color.popups.text, searchPillMouse.containsMouse ? 0.78 : 0.56)
               font.family: Style.font.menuFamily
               font.pixelSize: Style.font.body
             }
@@ -793,7 +1074,63 @@ Item {
                   if (root.bar && typeof root.bar.openSettings === "function") root.bar.openSettings()
                   return
                 }
-                panel.openSearchFromGrid("")
+                panel.openSearchFromGrid(panel.persistedFilterQuery)
+              }
+            }
+
+            Row {
+              id: searchPillRightControls
+              visible: panel.persistedFilterQuery.length > 0
+              anchors.right: parent.right
+              anchors.rightMargin: Style.space(10)
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(6)
+              z: 2
+
+              Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                height: Style.space(20)
+                width: Math.max(height, pillMatchCountText.implicitWidth + Style.space(10))
+                radius: height / 2
+                color: Util.alpha(Commons.Color.accent, 0.22)
+                border.width: 1
+                border.color: Util.alpha(Commons.Color.accent, 0.45)
+
+                Text {
+                  id: pillMatchCountText
+                  anchors.centerIn: parent
+                  text: String(panel.displayOrder.length)
+                  textFormat: Text.PlainText
+                  color: Commons.Color.accent
+                  font.family: Style.font.menuFamily
+                  font.pixelSize: Style.font.caption
+                  font.weight: Font.DemiBold
+                }
+              }
+
+              Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: Style.space(22)
+                height: Style.space(22)
+                radius: width / 2
+                color: pillClearMouse.containsMouse ? Util.alpha(Commons.Color.popups.text, 0.18) : "transparent"
+
+                Text {
+                  anchors.centerIn: parent
+                  text: "×"
+                  textFormat: Text.PlainText
+                  color: Commons.Color.popups.text
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.body + Style.space(2)
+                }
+
+                MouseArea {
+                  id: pillClearMouse
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: panel.persistedFilterQuery = ""
+                }
               }
             }
           }
@@ -873,10 +1210,21 @@ Item {
                     required property int index
 
                     readonly property string appId: modelData.id
-                    readonly property int slotIdx: root.slotIndexMap[appId] !== undefined ? root.slotIndexMap[appId] : index
-                    readonly property var pos: DesktopGridLogic.slotPosition(slotIdx, panel.metrics, panel.scrollDirection)
+                    readonly property int slotIdx: panel.displaySlotMap[appId] !== undefined ? panel.displaySlotMap[appId] : -1
+                    readonly property bool matchesFilter: slotIdx >= 0
+                    readonly property var pos: matchesFilter
+                      ? DesktopGridLogic.slotPosition(slotIdx, panel.metrics, panel.scrollDirection)
+                      : ({ x: 0, y: 0, page: 0, col: 0, row: 0 })
                     readonly property bool isBeingDragged: panel.panelDragging && panel.dragApp && panel.dragApp.id === appId
                     readonly property bool hovered: tileMouse.containsMouse && !panel.panelDragging
+                    onHoveredChanged: {
+                      if (tile.hovered) panel.hoveredTileId = tile.appId
+                      else if (panel.hoveredTileId === tile.appId) panel.hoveredTileId = ""
+                    }
+                    Component.onDestruction: {
+                      if (panel.hoveredTileId === tile.appId) panel.hoveredTileId = ""
+                    }
+                    readonly property bool searchSelected: panel.isFiltering && matchesFilter && !!(root.bar && root.bar.searchOverlaySelectedAppId === appId)
                     readonly property bool pressed: tileMouse.pressed && !panel.panelDragging
                     readonly property bool showLabel: panel.tileStyle !== "iconOnly"
                     readonly property bool isGlass: panel.tileStyle === "glass"
@@ -887,20 +1235,20 @@ Item {
                     width: panel.metrics.cellWidth
                     height: panel.metrics.cellHeight
 
-                    // Skip painting off-screen pages/rows while keeping 1-cell prefetch margin
-                    // so horizontal page transitions and vertical scrolling stay smooth.
-                    visible: isBeingDragged
+                    // Skip painting filtered-out apps and off-screen pages/rows while
+                    // keeping 1-cell prefetch margin so scrolling stays smooth.
+                    visible: matchesFilter && (isBeingDragged
                       || (x + width >= flick.contentX - width
                           && x <= flick.contentX + flick.width + width
                           && y + height >= flick.contentY - height
-                          && y <= flick.contentY + flick.height + height)
+                          && y <= flick.contentY + flick.height + height))
 
                     Behavior on x {
-                      enabled: !tile.isBeingDragged && panel.animateSlots && !flick.dragging
+                      enabled: tile.matchesFilter && !tile.isBeingDragged && panel.animateSlots && !flick.dragging
                       NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic }
                     }
                     Behavior on y {
-                      enabled: !tile.isBeingDragged && panel.animateSlots && !flick.dragging
+                      enabled: tile.matchesFilter && !tile.isBeingDragged && panel.animateSlots && !flick.dragging
                       NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic }
                     }
 
@@ -924,14 +1272,20 @@ Item {
                       width: panel.metrics.tileWidth
                       height: panel.metrics.tileHeight
                       radius: Style.space(14)
-                      color: tile.isGlass
-                        ? Util.alpha(Commons.Color.menu.background, tile.hovered ? 0.74 : 0.56)
-                        : (tile.hovered ? Util.alpha("#FFFFFF", 0.14) : "transparent")
-                      border.width: (tile.isGlass || tile.hovered) ? 1 : 0
-                      border.color: tile.hovered
-                        ? Util.alpha(Commons.Color.accent, tile.isGlass ? 0.65 : 0.45)
-                        : Util.alpha("#FFFFFF", 0.16)
-                      scale: tile.pressed ? 0.93 : (tile.hovered ? 1.04 : 1.0)
+                      color: tile.searchSelected
+                        ? Util.alpha(Commons.Color.accent, tile.isGlass ? 0.28 : 0.22)
+                        : (tile.isGlass
+                          ? Util.alpha(Commons.Color.menu.background, tile.hovered ? 0.74 : 0.56)
+                          : (tile.hovered ? Util.alpha("#FFFFFF", 0.14) : "transparent"))
+                      border.width: tile.searchSelected
+                        ? Math.max(1, Style.space(2))
+                        : ((tile.isGlass || tile.hovered) ? 1 : 0)
+                      border.color: tile.searchSelected
+                        ? Commons.Color.accent
+                        : (tile.hovered
+                          ? Util.alpha(Commons.Color.accent, tile.isGlass ? 0.65 : 0.45)
+                          : Util.alpha("#FFFFFF", 0.16))
+                      scale: tile.pressed ? 0.93 : ((tile.hovered || tile.searchSelected) ? 1.04 : 1.0)
 
                       Behavior on scale {
                         NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic }
@@ -1063,6 +1417,7 @@ Item {
                       property point pressScreenPt: Qt.point(0, 0)
 
                       onPressed: function(mouse) {
+                        emptyDesktopSettleTimer.stop()
                         if (mouse.button === Qt.RightButton) {
                           if (panel.panelDragging) {
                             panel.finishDrag(true)
@@ -1077,6 +1432,7 @@ Item {
                       }
 
                       onPositionChanged: function(mouse) {
+                        if (panel.isFiltering) return
                         if (!(mouse.buttons & Qt.LeftButton)) return
                         const curPt = tileMouse.mapToItem(panelRoot, mouse.x, mouse.y)
                         if (!didDrag) {
@@ -1095,6 +1451,7 @@ Item {
                           didDrag = false
                           panel.finishDrag(false)
                         } else if (containsMouse) {
+                          panel.persistedFilterQuery = ""
                           root.launchEntry(tile.modelData.entry)
                         }
                       }
@@ -1110,10 +1467,70 @@ Item {
                 }
               }
             }
+
+            // Empty-match pill when a persisted filter has 0 matching apps on the grid.
+            Rectangle {
+              visible: !panel.syncsWithSearchOverlay && panel.persistedFilterQuery.length > 0 && panel.displayOrder.length === 0
+              anchors.centerIn: parent
+              width: Math.min(parent.width - Style.space(24), emptyFilterRow.implicitWidth + Style.space(28))
+              height: emptyFilterRow.implicitHeight + Style.space(20)
+              radius: Style.space(14)
+              color: Util.alpha(Commons.Color.menu.background, 0.76)
+              border.width: 1
+              border.color: Util.alpha("#FFFFFF", 0.16)
+
+              Row {
+                id: emptyFilterRow
+                anchors.centerIn: parent
+                spacing: Style.space(12)
+
+                Text {
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: Math.min(implicitWidth, Math.max(Style.space(80), viewport.width - Style.space(140)))
+                  elide: Text.ElideRight
+                  text: strings.t("noAppsMatch").arg(panel.persistedFilterQuery.trim())
+                  textFormat: Text.PlainText
+                  color: Commons.Color.popups.text
+                  font.family: Style.font.menuFamily
+                  font.pixelSize: Style.font.body
+                }
+
+                Rectangle {
+                  anchors.verticalCenter: parent.verticalCenter
+                  height: Style.space(26)
+                  width: emptyFilterClearText.implicitWidth + Style.space(16)
+                  radius: height / 2
+                  color: emptyFilterClearMouse.containsMouse
+                    ? Util.alpha(Commons.Color.accent, 0.30)
+                    : Util.alpha(Commons.Color.accent, 0.18)
+                  border.width: 1
+                  border.color: Util.alpha(Commons.Color.accent, 0.55)
+
+                  Text {
+                    id: emptyFilterClearText
+                    anchors.centerIn: parent
+                    text: strings.t("desktopAppsSearchClear")
+                    textFormat: Text.PlainText
+                    color: Commons.Color.accent
+                    font.family: Style.font.menuFamily
+                    font.pixelSize: Style.font.caption
+                    font.weight: Font.DemiBold
+                  }
+
+                  MouseArea {
+                    id: emptyFilterClearMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: panel.persistedFilterQuery = ""
+                  }
+                }
+              }
+            }
           }
 
           // --- Auto-Hiding Interactive Vertical Scrollbar Overlay (Down Scroll Mode) ---
-          // Floats on the screen's right edge with zero impact on grid centering,
+          // Floats on the screen's left or right edge with zero impact on grid centering,
           // staying hidden until actively scrolling or hovered/dragged.
           Item {
             id: verticalScrollbar
@@ -1128,11 +1545,10 @@ Item {
             readonly property bool revealed: active || flick.moving || scrollRevealTimer.running
 
             visible: panel.isVertical && geom.scrollable && !panel.panelDragging
+            x: panel.scrollbarOnLeft ? 0 : (panelRoot.width - width)
             width: Style.space(20)
             y: Math.max(Style.space(14), panel.metrics.marginTop)
             height: Math.max(Style.space(48), panelRoot.height - y - Math.max(Style.space(14), panel.metrics.marginBottom))
-            anchors.right: panelRoot.right
-            anchors.rightMargin: 0
             z: 20
 
             Item {
@@ -1277,10 +1693,22 @@ Item {
             id: pageIndicatorPill
             visible: !panel.isVertical && panel.pageCount > 1
             anchors.horizontalCenter: viewport.horizontalCenter
-            y: Math.min(
-              panel.height - height - Style.space(10),
-              panel.metrics.gridOffsetY + panel.metrics.gridHeight + Style.space(8)
-            )
+
+            HoverHandler {
+              id: pageDotsHover
+            }
+            y: {
+              if (panel.pageIndicatorAtTop) {
+                const minTopY = (panel.searchEnabled && !panel.searchAtBottom)
+                  ? (panel.metrics.searchBarY + panel.metrics.searchBarHeight + Style.space(8))
+                  : Style.space(10)
+                return Math.max(minTopY, panel.metrics.gridOffsetY - height - Style.space(8))
+              }
+              const maxBottomY = (panel.searchEnabled && panel.searchAtBottom)
+                ? (panel.metrics.searchBarY - height - Style.space(8))
+                : (panel.height - height - Style.space(10))
+              return Math.max(Style.space(8), Math.min(maxBottomY, panel.metrics.gridOffsetY + panel.metrics.gridHeight + Style.space(8)))
+            }
             height: Style.space(24)
             width: pageDotsRow.implicitWidth + Style.space(18)
             radius: height / 2
@@ -1418,7 +1846,7 @@ Item {
   PanelWindow {
     id: contextOverlay
 
-    readonly property bool hasOverlay: root.overlayScreen !== null && (root.menuApp !== null || root.uninstallApp !== null)
+    readonly property bool hasOverlay: root.screenActive && root.overlayScreen !== null && (root.menuApp !== null || root.uninstallApp !== null)
     screen: root.overlayScreen
     visible: hasOverlay
     color: "transparent"

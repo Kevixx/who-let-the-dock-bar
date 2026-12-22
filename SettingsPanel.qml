@@ -10,6 +10,7 @@ import qs.Commons as Commons
 import qs.Ui
 import "lib/ConfigStore.js" as ConfigStore
 import "lib/DockLogic.js" as DockLogic
+import "lib/PresetStore.js" as PresetStore
 import "lib/ShortcutHelper.js" as ShortcutHelper
 import "components"
 
@@ -29,6 +30,13 @@ Item {
   property var cfg: ConfigStore.defaults()
   property bool configLoaded: false
   property bool configLoadFailed: false
+  property string configSaveError: ""
+  property var presetsLibrary: PresetStore.emptyLibrary()
+  property bool presetsLoaded: false
+  property bool presetsLoadFailed: false
+  property string presetsStatus: ""
+  property bool presetsStatusError: false
+  property var lastPresetUndo: null
   property string activeSection: "styling"
   property string selectedIslandId: "all"
   property string pendingSelectedIsland: ""
@@ -36,6 +44,7 @@ Item {
   property string detectedShortcut: ""
   property bool defaultShortcutActive: true
   property string detectedSearchShortcut: ""
+  property string detectedDesktopAppsShortcut: ""
   property var detectedIslandShortcuts: ({})
   property string shortcutDraft: ""
   property string shortcutStatus: ""
@@ -43,9 +52,13 @@ Item {
   property string searchShortcutDraft: ""
   property string searchShortcutStatus: ""
   property bool searchShortcutStatusError: false
+  property string desktopAppsShortcutDraft: ""
+  property string desktopAppsShortcutStatus: ""
+  property bool desktopAppsShortcutStatusError: false
   property bool previewingHide: false
   property bool recordingShortcut: false
   property bool recordingSearchShortcut: false
+  property bool recordingDesktopAppsShortcut: false
   property bool pickingImage: false
   property string imagePickerError: ""
   property var activeSlider: null
@@ -79,10 +92,18 @@ Item {
     root.liveHyprBinds
   )
   readonly property string searchShortcutConflictOwner: searchShortcutConflictInfo ? searchShortcutConflictInfo.summary : ""
+  readonly property var desktopAppsShortcutConflictInfo: root.liveConflictFor(
+    "desktopApps",
+    root.desktopAppsShortcutDraft,
+    "",
+    root.liveHyprBinds
+  )
+  readonly property string desktopAppsShortcutConflictOwner: desktopAppsShortcutConflictInfo ? desktopAppsShortcutConflictInfo.summary : ""
 
   onSelectedIslandIdChanged: {
     root.recordingShortcut = false
     root.recordingSearchShortcut = false
+    root.recordingDesktopAppsShortcut = false
     root.shortcutStatus = ""
     root.shortcutStatusError = false
     root.shortcutDraft = root.activeDetectedShortcut || (root.editingAll ? (root.effectiveGlobalShortcut || ShortcutHelper.DEFAULT_SHORTCUT) : "")
@@ -90,6 +111,7 @@ Item {
 
   readonly property string home: Quickshell.env("HOME")
   readonly property string configPath: home + "/.config/omarchy/" + ConfigStore.CONFIG_FILENAME
+  readonly property string presetsPath: home + "/.config/omarchy/" + PresetStore.PRESETS_FILENAME
   readonly property string shellConfigPath: home + "/.config/omarchy/shell.json"
   readonly property string bindingsPath: home + "/.config/hypr/bindings.lua"
   readonly property string barPosition: root.shell && root.shell.bar ? String(root.shell.bar.position || "bottom") : "bottom"
@@ -340,6 +362,47 @@ Item {
     onFileChanged: reload()
   }
 
+  FileView {
+    id: presetsFile
+    path: root.presetsPath
+    watchChanges: true
+    atomicWrites: true
+    printErrors: false
+    onLoaded: {
+      const res = PresetStore.parseLibraryResult(text(), ConfigStore)
+      if (!res.ok) {
+        root.presetsLoadFailed = true
+        if (!root.presetsLoaded) {
+          root.presetsLibrary = PresetStore.emptyLibrary()
+          root.presetsLoaded = true
+        }
+        return
+      }
+      root.presetsLoadFailed = false
+      root.presetsLoaded = true
+      root.presetsLibrary = res.library
+    }
+    onLoadFailed: function(error) {
+      const isMissing = (error === FileViewError.FileNotFound)
+      if (!isMissing) {
+        root.presetsLoadFailed = true
+        if (!root.presetsLoaded) {
+          root.presetsLibrary = PresetStore.emptyLibrary()
+          root.presetsLoaded = true
+        }
+        return
+      }
+      root.presetsLoadFailed = false
+      root.presetsLoaded = true
+      root.presetsLibrary = PresetStore.emptyLibrary()
+    }
+    onSaveFailed: {
+      root.presetsStatus = strings.t("presets.errorSaveFailed")
+      root.presetsStatusError = true
+    }
+    onFileChanged: reload()
+  }
+
   function parseStandaloneDockVisibility(raw) {
     try {
       const parsed = JSON.parse(String(raw || ""))
@@ -447,6 +510,7 @@ Item {
       root.bindingsContent = content
       root.detectedShortcut = ShortcutHelper.detectToggleBinding(content)
       root.detectedSearchShortcut = ShortcutHelper.detectSearchBinding(content)
+      root.detectedDesktopAppsShortcut = ShortcutHelper.detectDesktopAppsBinding(content)
       root.detectedIslandShortcuts = ShortcutHelper.detectIslandBindings(content)
       root.defaultShortcutActive = ShortcutHelper.isDefaultToggleActive(content)
       if (!root.shortcutDraft) {
@@ -454,6 +518,9 @@ Item {
       }
       if (!root.searchShortcutDraft && root.detectedSearchShortcut) {
         root.searchShortcutDraft = root.detectedSearchShortcut
+      }
+      if (!root.desktopAppsShortcutDraft && root.detectedDesktopAppsShortcut) {
+        root.desktopAppsShortcutDraft = root.detectedDesktopAppsShortcut
       }
       if (root.pendingShortcutOp) {
         const op = root.pendingShortcutOp
@@ -492,6 +559,7 @@ Item {
       if (isMissing) {
         root.detectedShortcut = ""
         root.detectedSearchShortcut = ""
+        root.detectedDesktopAppsShortcut = ""
         root.detectedIslandShortcuts = ({})
         root.defaultShortcutActive = true
         if (!root.shortcutDraft) {
@@ -519,6 +587,7 @@ Item {
         root.savingShortcutOp = null
         root.detectedShortcut = ShortcutHelper.detectToggleBinding(root.bindingsContent)
         root.detectedSearchShortcut = ShortcutHelper.detectSearchBinding(root.bindingsContent)
+        root.detectedDesktopAppsShortcut = ShortcutHelper.detectDesktopAppsBinding(root.bindingsContent)
         root.detectedIslandShortcuts = ShortcutHelper.detectIslandBindings(root.bindingsContent)
         root.defaultShortcutActive = ShortcutHelper.isDefaultToggleActive(root.bindingsContent)
         if (op.scope === "search") {
@@ -527,6 +596,18 @@ Item {
             root.setShortcutStatus(
               "search",
               op.action === "remove" ? strings.t("searchShortcutCleared") : strings.t("shortcutApplied"),
+              false
+            )
+          }
+        } else if (op.scope === "desktopApps") {
+          root.desktopAppsShortcutDraft = op.action === "remove" ? "" : op.combo
+          if (op.action === "remove" && root.cfg.desktopAppsShortcutMode === "timed") {
+            root.patchConfig({ desktopAppsShortcutMode: "toggle" })
+          }
+          if (!op.silent) {
+            root.setShortcutStatus(
+              "desktopApps",
+              op.action === "remove" ? strings.t("desktopAppsShortcutCleared") : strings.t("shortcutApplied"),
               false
             )
           }
@@ -666,18 +747,24 @@ Item {
   }
 
   function saveConfig(next) {
-    const normalized = ConfigStore.normalize(next)
-    root.cfg = normalized
-    if (!root.configLoaded || root.configLoadFailed) return
-    configFile.setText(ConfigStore.serialize(normalized))
+    if (!root.configLoaded || root.configLoadFailed) return false
+    const res = ConfigStore.serializeResult(next)
+    if (!res.ok) {
+      root.configSaveError = strings.t("configSaveTooLargeError")
+      return false
+    }
+    root.configSaveError = ""
+    root.cfg = res.config
+    configFile.setText(res.text)
+    return true
   }
 
   function patchConfig(patch) {
-    root.saveConfig(ConfigStore.withPatch(root.cfg, patch))
+    return root.saveConfig(ConfigStore.withPatch(root.cfg, patch))
   }
 
   function patchActiveStyle(patch) {
-    root.saveConfig(ConfigStore.patchIslandStyle(root.cfg, root.selectedIslandId, patch))
+    return root.saveConfig(ConfigStore.patchIslandStyle(root.cfg, root.selectedIslandId, patch))
   }
 
   function setMainBarPosition(pos) {
@@ -694,10 +781,11 @@ Item {
 
   function patchActivePlacement(patch) {
     const nextPos = patch && patch.position !== undefined ? String(patch.position) : ""
-    root.saveConfig(ConfigStore.updateIsland(root.cfg, root.selectedIslandId, patch))
+    if (!root.saveConfig(ConfigStore.updateIsland(root.cfg, root.selectedIslandId, patch))) return false
     if (nextPos && (root.editingAll || root.editingMain)) {
       root.setMainBarPosition(nextPos)
     }
+    return true
   }
 
   function toggleDisplayOnSelectedScope(screenName) {
@@ -714,7 +802,7 @@ Item {
   function createNewIsland() {
     const res = ConfigStore.createIsland(root.cfg, root.barPosition)
     if (!res || !res.island) return
-    root.saveConfig(res.cfg)
+    if (!root.saveConfig(res.cfg)) return
     root.selectedIslandId = res.island.id
   }
 
@@ -723,7 +811,7 @@ Item {
     root.clearIslandHighlight()
     const removedId = root.selectedIslandId
     const next = ConfigStore.deleteIsland(root.cfg, removedId)
-    root.saveConfig(next)
+    if (!root.saveConfig(next)) return
     root.selectedIslandId = next.islands.length > 0 ? "main" : "all"
     if (root.detectedIslandShortcuts && root.detectedIslandShortcuts[removedId]) {
       root.clearIslandShortcut(removedId, true)
@@ -745,12 +833,10 @@ Item {
       root.setVisibilityMode(mode)
       return
     }
-    if (root.editingMain) {
-      root.patchConfig({ mainVisibilityOverride: mode })
-    } else {
-      root.patchActivePlacement({ visibilityOverride: mode })
-    }
-    if (mode === "manual" || mode === "hover") {
+    const saved = root.editingMain
+      ? root.patchConfig({ mainVisibilityOverride: mode })
+      : root.patchActivePlacement({ visibilityOverride: mode })
+    if (saved && (mode === "manual" || mode === "hover")) {
       Util.execArgv(["omarchy", "toggle", "bar", "off"])
     }
   }
@@ -827,11 +913,11 @@ Item {
     if (nextEnabled) {
       const curVis = ConfigStore.normalizeStandaloneDockVisibility(root.shellDockVisibility)
       const shouldHide = curVis !== "off"
-      root.patchConfig({
+      if (!root.patchConfig({
         dockEnabled: true,
         standaloneDockVisibility: curVis,
         standaloneDockManaged: shouldHide
-      })
+      })) return
       if (shouldHide) {
         root.shellDockVisibility = "off"
         Util.execArgv(["omarchy-dock", "visibility", "off"])
@@ -839,10 +925,10 @@ Item {
       return
     }
     const restoreVis = ConfigStore.standaloneDockRestoreTarget(root.cfg)
-    root.patchConfig({
+    if (!root.patchConfig({
       dockEnabled: false,
       standaloneDockManaged: false
-    })
+    })) return
     if (restoreVis && root.shellDockVisibility === "off") {
       root.shellDockVisibility = restoreVis
       Util.execArgv(["omarchy-dock", "visibility", restoreVis])
@@ -859,8 +945,8 @@ Item {
       standaloneDockManaged: false,
       settingsWidgetSeeded: wasSeeded
     })
+    if (!root.saveConfig(next)) return
     root.selectedIslandId = "all"
-    root.saveConfig(next)
     if (wasEnabled && !next.dockEnabled && restoreVis && root.shellDockVisibility === "off") {
       root.shellDockVisibility = restoreVis
       Util.execArgv(["omarchy-dock", "visibility", restoreVis])
@@ -868,12 +954,216 @@ Item {
   }
 
   function setVisibilityMode(mode) {
-    root.saveConfig(ConfigStore.updateIsland(root.cfg, "all", { visibilityMode: mode }))
+    if (!root.saveConfig(ConfigStore.updateIsland(root.cfg, "all", { visibilityMode: mode }))) return
     // Ensure bar-off is cleared when entering always, manual, or hover mode so
     // the bar or edge hover sensor becomes active right away.
     if (mode === "always" || mode === "manual" || mode === "hover") {
       Util.execArgv(["omarchy", "toggle", "bar", "off"])
     }
+  }
+
+  function savePresetsLibrary(nextLib) {
+    if (!root.presetsLoaded || root.presetsLoadFailed) return false
+    const ser = PresetStore.serializeLibraryResult(nextLib, ConfigStore)
+    if (!ser.ok) {
+      root.presetsStatus = strings.t("presets.errorTooLarge")
+      root.presetsStatusError = true
+      return false
+    }
+    root.presetsLibrary = PresetStore.normalizeLibrary(nextLib, ConfigStore)
+    presetsFile.setText(ser.text)
+    return true
+  }
+
+  function saveNewPreset(name, categories, scopeMode, islandIds) {
+    if (root.presetsLoadFailed) return
+    const cleanName = PresetStore.normalizePresetName(name, "")
+    if (!cleanName) {
+      root.presetsStatus = strings.t("presets.errorInvalidName")
+      root.presetsStatusError = true
+      return
+    }
+    const captured = PresetStore.capturePreset(root.cfg, {
+      name: cleanName,
+      categories: categories,
+      scopeMode: scopeMode,
+      islandIds: islandIds,
+      barPosition: root.barPosition,
+      existingPresets: root.presetsLibrary ? root.presetsLibrary.presets : []
+    }, ConfigStore)
+    if (!captured) return
+    const up = PresetStore.upsertPreset(root.presetsLibrary, captured, ConfigStore)
+    if (!up.ok) {
+      if (up.error === "limit_reached") {
+        root.presetsStatus = strings.t("presets.errorLimitReached").arg(PresetStore.MAX_PRESETS)
+        root.presetsStatusError = true
+      }
+      return
+    }
+    if (root.savePresetsLibrary(up.library)) {
+      root.presetsStatus = strings.t("presets.statusSaved").arg(captured.name)
+      root.presetsStatusError = false
+    }
+  }
+
+  function overwriteExistingPreset(preset) {
+    if (!preset || preset.builtin || root.presetsLoadFailed) return
+    const captured = PresetStore.capturePreset(root.cfg, {
+      id: preset.id,
+      name: preset.name,
+      createdAt: preset.createdAt,
+      categories: preset.categories,
+      scopeMode: preset.scopeMode,
+      islandIds: preset.islandIds,
+      barPosition: root.barPosition,
+      existingPresets: root.presetsLibrary ? root.presetsLibrary.presets : []
+    }, ConfigStore)
+    if (!captured) {
+      const missing = PresetStore.findMissingOriginalTargets(root.cfg, preset, ConfigStore)
+      if (missing.length > 0) {
+        root.presetsStatus = strings.t("presets.errorMissingTarget").arg(missing.join(", "))
+        root.presetsStatusError = true
+      }
+      return
+    }
+    const up = PresetStore.upsertPreset(root.presetsLibrary, captured, ConfigStore)
+    if (!up.ok) return
+    if (root.savePresetsLibrary(up.library)) {
+      root.presetsStatus = strings.t("presets.statusUpdated").arg(captured.name)
+      root.presetsStatusError = false
+    }
+  }
+
+  function renameExistingPreset(presetId, nextName) {
+    if (root.presetsLoadFailed) return
+    const clean = PresetStore.normalizePresetName(nextName, "")
+    if (!clean) {
+      root.presetsStatus = strings.t("presets.errorInvalidName")
+      root.presetsStatusError = true
+      return
+    }
+    const res = PresetStore.renamePreset(root.presetsLibrary, presetId, clean, new Date().toISOString(), ConfigStore)
+    if (!res.ok) return
+    if (root.savePresetsLibrary(res.library)) {
+      root.presetsStatus = strings.t("presets.statusRenamed").arg(clean)
+      root.presetsStatusError = false
+    }
+  }
+
+  function deleteExistingPreset(presetId, presetName) {
+    if (root.presetsLoadFailed) return
+    const res = PresetStore.deletePreset(root.presetsLibrary, presetId, ConfigStore)
+    if (!res.ok) return
+    if (root.savePresetsLibrary(res.library)) {
+      root.presetsStatus = strings.t("presets.statusDeleted").arg(String(presetName || ""))
+      root.presetsStatusError = false
+    }
+  }
+
+  function planDockTransitionAfterPreset(prevCfg, nextCfg) {
+    if (!prevCfg || !nextCfg) return { cfg: nextCfg, nextShellVis: "", command: null }
+    if (!prevCfg.dockEnabled && nextCfg.dockEnabled) {
+      const curVis = ConfigStore.normalizeStandaloneDockVisibility(root.shellDockVisibility)
+      const shouldHide = curVis !== "off"
+      return {
+        cfg: ConfigStore.withPatch(nextCfg, {
+          standaloneDockVisibility: curVis,
+          standaloneDockManaged: shouldHide
+        }),
+        nextShellVis: shouldHide ? "off" : "",
+        command: shouldHide ? ["omarchy-dock", "visibility", "off"] : null
+      }
+    }
+    if (prevCfg.dockEnabled && !nextCfg.dockEnabled) {
+      const restoreVis = ConfigStore.standaloneDockRestoreTarget(prevCfg)
+      const shouldRestore = !!(restoreVis && root.shellDockVisibility === "off")
+      return {
+        cfg: ConfigStore.withPatch(nextCfg, {
+          standaloneDockManaged: false
+        }),
+        nextShellVis: shouldRestore ? restoreVis : "",
+        command: shouldRestore ? ["omarchy-dock", "visibility", restoreVis] : null
+      }
+    }
+    return { cfg: nextCfg, nextShellVis: "", command: null }
+  }
+
+  function applyStudioPreset(preset, categories, targetMode, targetIslandId, sourceIslandId) {
+    if (!preset) return
+    const prevCfg = ConfigStore.normalize(root.cfg)
+    const prevBarPosition = root.barPosition
+    const res = PresetStore.applyPreset(prevCfg, preset, {
+      categories: categories,
+      targetMode: targetMode,
+      targetIslandId: targetIslandId,
+      sourceIslandId: sourceIslandId
+    }, ConfigStore)
+    if (!res.ok) {
+      if (res.error === "no_matching_targets" && res.missingTargets.length > 0) {
+        root.presetsStatus = strings.t("presets.errorMissingTarget").arg(res.missingTargets.join(", "))
+        root.presetsStatusError = true
+      }
+      return
+    }
+    const dockPlan = root.planDockTransitionAfterPreset(prevCfg, res.cfg)
+    if (!root.saveConfig(dockPlan.cfg)) {
+      root.presetsStatus = strings.t("configSaveTooLargeError")
+      root.presetsStatusError = true
+      return
+    }
+    if (dockPlan.nextShellVis) root.shellDockVisibility = dockPlan.nextShellVis
+    if (dockPlan.command) Util.execArgv(dockPlan.command)
+    root.lastPresetUndo = {
+      cfg: prevCfg,
+      barPosition: prevBarPosition,
+      presetName: String(preset.name || "")
+    }
+    root.validateSelectedIsland()
+    if (res.barPosition && res.barPosition !== prevBarPosition) {
+      root.setMainBarPosition(res.barPosition)
+    }
+    if (PresetStore.hasCategory(res.appliedCategories, "barBehavior")) {
+      const vis = dockPlan.cfg.visibilityMode
+      if (vis === "always" || vis === "manual" || vis === "hover") {
+        Util.execArgv(["omarchy", "toggle", "bar", "off"])
+      }
+    }
+    if (res.missingTargets && res.missingTargets.length > 0) {
+      root.presetsStatus = strings.t("presets.statusAppliedPartialMissing")
+        .arg(String(preset.name || ""))
+        .arg(res.missingTargets.join(", "))
+      root.presetsStatusError = false
+    } else {
+      root.presetsStatus = strings.t("presets.statusApplied").arg(String(preset.name || ""))
+      root.presetsStatusError = false
+    }
+  }
+
+  function undoLastPresetLoad() {
+    if (!root.lastPresetUndo || !root.lastPresetUndo.cfg) return
+    const snap = root.lastPresetUndo
+    const prevCfg = ConfigStore.normalize(root.cfg)
+    const restoredBase = ConfigStore.withPatch(snap.cfg, {
+      standaloneDockVisibility: prevCfg.standaloneDockVisibility,
+      standaloneDockManaged: prevCfg.standaloneDockManaged,
+      settingsWidgetSeeded: prevCfg.settingsWidgetSeeded,
+      desktopAppsOrder: Array.isArray(prevCfg.desktopAppsOrder) ? prevCfg.desktopAppsOrder.slice() : []
+    })
+    const dockPlan = root.planDockTransitionAfterPreset(prevCfg, restoredBase)
+    if (!root.saveConfig(dockPlan.cfg)) {
+      root.presetsStatus = strings.t("configSaveTooLargeError")
+      root.presetsStatusError = true
+      return
+    }
+    root.lastPresetUndo = null
+    if (dockPlan.nextShellVis) root.shellDockVisibility = dockPlan.nextShellVis
+    if (dockPlan.command) Util.execArgv(dockPlan.command)
+    root.validateSelectedIsland()
+    if (snap.barPosition && snap.barPosition !== root.barPosition) {
+      root.setMainBarPosition(snap.barPosition)
+    }
+    root.presetsStatus = strings.t("presets.undone")
+    root.presetsStatusError = false
   }
 
   function keyNameFromEvent(event) {
@@ -895,11 +1185,13 @@ Item {
   }
 
   function captureShortcutEvent(event) {
-    if (!root.recordingShortcut && !root.recordingSearchShortcut) return false
+    if (!root.recordingShortcut && !root.recordingSearchShortcut && !root.recordingDesktopAppsShortcut) return false
     const forSearch = root.recordingSearchShortcut
+    const forDesktopApps = root.recordingDesktopAppsShortcut
     if (event.key === Qt.Key_Escape) {
       root.recordingShortcut = false
       root.recordingSearchShortcut = false
+      root.recordingDesktopAppsShortcut = false
       event.accepted = true
       return true
     }
@@ -917,6 +1209,7 @@ Item {
     const combo = ShortcutHelper.sanitizeCombo(parts.join(" + "))
     root.recordingShortcut = false
     root.recordingSearchShortcut = false
+    root.recordingDesktopAppsShortcut = false
     if (forSearch) {
       if (combo) {
         root.searchShortcutDraft = combo
@@ -925,6 +1218,15 @@ Item {
       } else {
         root.searchShortcutStatusError = true
         root.searchShortcutStatus = strings.t("shortcutInvalid")
+      }
+    } else if (forDesktopApps) {
+      if (combo) {
+        root.desktopAppsShortcutDraft = combo
+        root.desktopAppsShortcutStatus = ""
+        root.desktopAppsShortcutStatusError = false
+      } else {
+        root.desktopAppsShortcutStatusError = true
+        root.desktopAppsShortcutStatus = strings.t("shortcutInvalid")
       }
     } else {
       if (combo) {
@@ -944,6 +1246,9 @@ Item {
     if (scope === "search") {
       root.searchShortcutStatusError = !!isError
       root.searchShortcutStatus = String(msg || "")
+    } else if (scope === "desktopApps") {
+      root.desktopAppsShortcutStatusError = !!isError
+      root.desktopAppsShortcutStatus = String(msg || "")
     } else {
       root.shortcutStatusError = !!isError
       root.shortcutStatus = String(msg || "")
@@ -959,6 +1264,10 @@ Item {
     if (excludeScope !== "search" && root.detectedSearchShortcut) {
       const sSpec = ShortcutHelper.comboToSpec(root.detectedSearchShortcut)
       if (sSpec) owners[sSpec.sig] = strings.t("section.search")
+    }
+    if (excludeScope !== "desktopApps" && root.detectedDesktopAppsShortcut) {
+      const dSpec = ShortcutHelper.comboToSpec(root.detectedDesktopAppsShortcut)
+      if (dSpec) owners[dSpec.sig] = strings.t("shortcutTargetDesktopApps")
     }
     const map = root.detectedIslandShortcuts || ({})
     for (const id in map) {
@@ -979,12 +1288,14 @@ Item {
   function currentOwnComboForScope(scope) {
     if (scope === "all") return root.effectiveGlobalShortcut
     if (scope === "search") return root.detectedSearchShortcut
+    if (scope === "desktopApps") return root.detectedDesktopAppsShortcut
     return String((root.detectedIslandShortcuts && root.detectedIslandShortcuts[scope]) || "")
   }
 
   function ownActionNamesForScope(scope, label) {
     if (scope === "all") return ["Toggle Bar", "Toggle top bar"]
     if (scope === "search") return ["Search Bar"]
+    if (scope === "desktopApps") return ["Toggle App Grid"]
     const names = ["Toggle Bar Island"]
     if (label) names.push("Toggle " + label)
     return names
@@ -993,13 +1304,22 @@ Item {
   function targetActionLabelForScope(scope, label) {
     if (scope === "all") return strings.t("shortcutTargetGlobal")
     if (scope === "search") return strings.t("section.search")
+    if (scope === "desktopApps") return strings.t("shortcutTargetDesktopApps")
     return label ? strings.t("shortcutTargetIsland").arg(label) : strings.t("shortcutTargetIslandFallback")
+  }
+
+  function ownCommandForScope(scope) {
+    if (scope === "all") return "omarchy toggle bar"
+    if (scope === "search") return ShortcutHelper.searchToggleCommand()
+    if (scope === "desktopApps") return ShortcutHelper.desktopAppsToggleCommand()
+    return ShortcutHelper.islandToggleCommand(scope)
   }
 
   function liveConflictFor(scope, rawCombo, label, bindsMap) {
     return ShortcutHelper.findLiveBindingConflict(bindsMap || root.liveHyprBinds, rawCombo, {
       currentOwnCombo: root.currentOwnComboForScope(scope),
       ownActionNames: root.ownActionNamesForScope(scope, label),
+      ownCommand: root.ownCommandForScope(scope),
       pluginOwnersBySig: root.pluginOwnersBySigExcluding(scope)
     })
   }
@@ -1069,6 +1389,10 @@ Item {
       res = op.action === "remove"
         ? ShortcutHelper.removeSearchToggleBinding(existingText)
         : ShortcutHelper.applySearchToggleBinding(existingText, op.combo)
+    } else if (op.scope === "desktopApps") {
+      res = op.action === "remove"
+        ? ShortcutHelper.removeDesktopAppsToggleBinding(existingText)
+        : ShortcutHelper.applyDesktopAppsToggleBinding(existingText, op.combo)
     } else if (op.action === "remove") {
       res = ShortcutHelper.removeIslandToggleBinding(existingText, op.scope)
     } else {
@@ -1081,13 +1405,7 @@ Item {
         const msg = (res && res.error === "ambiguous_markers")
           ? strings.t("shortcutAmbiguousMarkers")
           : strings.t("shortcutInvalid")
-        if (op.scope === "search") {
-          root.searchShortcutStatusError = true
-          root.searchShortcutStatus = msg
-        } else {
-          root.shortcutStatusError = true
-          root.shortcutStatus = msg
-        }
+        root.setShortcutStatus(op.scope, msg, true)
       }
       return
     }
@@ -1097,25 +1415,40 @@ Item {
       root.savingShortcutOp = null
       root.detectedShortcut = ShortcutHelper.detectToggleBinding(res.content)
       root.detectedSearchShortcut = ShortcutHelper.detectSearchBinding(res.content)
+      root.detectedDesktopAppsShortcut = ShortcutHelper.detectDesktopAppsBinding(res.content)
       root.detectedIslandShortcuts = ShortcutHelper.detectIslandBindings(res.content)
       root.defaultShortcutActive = ShortcutHelper.isDefaultToggleActive(res.content)
       if (op.scope === "search") {
         root.searchShortcutDraft = op.action === "remove" ? "" : op.combo
         if (!op.silent) {
-          root.searchShortcutStatusError = false
-          root.searchShortcutStatus = op.action === "remove"
-            ? strings.t("searchShortcutCleared")
-            : strings.t("shortcutApplied")
+          root.setShortcutStatus(
+            "search",
+            op.action === "remove" ? strings.t("searchShortcutCleared") : strings.t("shortcutApplied"),
+            false
+          )
+        }
+      } else if (op.scope === "desktopApps") {
+        root.desktopAppsShortcutDraft = op.action === "remove" ? "" : op.combo
+        if (op.action === "remove" && root.cfg.desktopAppsShortcutMode === "timed") {
+          root.patchConfig({ desktopAppsShortcutMode: "toggle" })
+        }
+        if (!op.silent) {
+          root.setShortcutStatus(
+            "desktopApps",
+            op.action === "remove" ? strings.t("desktopAppsShortcutCleared") : strings.t("shortcutApplied"),
+            false
+          )
         }
       } else {
         if (op.scope === root.selectedIslandId) {
           root.shortcutDraft = op.action === "remove" ? "" : op.combo
         }
         if (!op.silent) {
-          root.shortcutStatusError = false
-          root.shortcutStatus = op.action === "remove"
-            ? strings.t("shortcutCleared")
-            : strings.t("shortcutApplied")
+          root.setShortcutStatus(
+            op.scope,
+            op.action === "remove" ? strings.t("shortcutCleared") : strings.t("shortcutApplied"),
+            false
+          )
         }
       }
       Util.execArgv(["hyprctl", "reload"])
@@ -1150,6 +1483,36 @@ Item {
     root.setShortcutStatus("search", "", false)
     root.startWriteShortcutOp({
       scope: "search",
+      action: "remove",
+      combo: "",
+      label: "",
+      silent: false
+    })
+  }
+
+  function applyDesktopAppsShortcut(rawCombo) {
+    if (root.applyingShortcut || root.pendingConfirmOp) return
+    const clean = ShortcutHelper.sanitizeCombo(rawCombo)
+    if (!clean) {
+      root.setShortcutStatus("desktopApps", strings.t("shortcutInvalid"), true)
+      return
+    }
+    root.setShortcutStatus("desktopApps", "", false)
+    root.refreshLiveHyprBinds({
+      scope: "desktopApps",
+      action: "set",
+      combo: clean,
+      label: "",
+      silent: false,
+      confirmedConflict: null
+    })
+  }
+
+  function clearDesktopAppsShortcut() {
+    if (root.applyingShortcut || root.pendingConfirmOp) return
+    root.setShortcutStatus("desktopApps", "", false)
+    root.startWriteShortcutOp({
+      scope: "desktopApps",
       action: "remove",
       combo: "",
       label: "",
@@ -1318,6 +1681,7 @@ Item {
     root.activeSlider = null
     root.recordingShortcut = false
     root.recordingSearchShortcut = false
+    root.recordingDesktopAppsShortcut = false
     if (root.activeSection !== next) {
       root.activeSection = next
     }
@@ -1341,6 +1705,7 @@ Item {
       } catch (e) {}
     }
     configFile.reload()
+    presetsFile.reload()
     shellConfigFile.reload()
     bindingsFile.reload()
     root.refreshLiveHyprBinds(null)
@@ -1350,6 +1715,11 @@ Item {
     root.shortcutStatusError = false
     root.searchShortcutStatus = ""
     root.searchShortcutStatusError = false
+    root.desktopAppsShortcutStatus = ""
+    root.desktopAppsShortcutStatusError = false
+    root.presetsStatus = ""
+    root.presetsStatusError = false
+    root.configSaveError = ""
     root.imagePickerError = ""
     bodyScroll.contentY = 0
     root.opened = true
@@ -1404,6 +1774,8 @@ Item {
     root.clearIslandHighlight()
     root.opened = false
     root.recordingShortcut = false
+    root.recordingSearchShortcut = false
+    root.recordingDesktopAppsShortcut = false
     root.pickingImage = false
     root.imagePickerError = ""
     if (imagePickerProc.running) imagePickerProc.running = false
@@ -1415,6 +1787,10 @@ Item {
     root.pendingShortcutOp = null
     root.shortcutStatus = ""
     root.searchShortcutStatus = ""
+    root.desktopAppsShortcutStatus = ""
+    root.presetsStatus = ""
+    root.presetsStatusError = false
+    root.configSaveError = ""
     hyprBindsRefreshTimer.stop()
     hyprBindsFinalizeFallback.stop()
   }
@@ -1983,7 +2359,7 @@ Item {
           if (shortcutConfirmDialog.handleKey(event)) event.accepted = true
           return
         }
-        if (root.recordingShortcut || root.recordingSearchShortcut) {
+        if (root.recordingShortcut || root.recordingSearchShortcut || root.recordingDesktopAppsShortcut) {
           root.captureShortcutEvent(event)
           return
         }
@@ -2175,6 +2551,25 @@ Item {
               activeDot: root.cfg.desktopAppsEnabled
             }
 
+            Rectangle {
+              Layout.fillWidth: true
+              Layout.topMargin: Style.space(4)
+              Layout.bottomMargin: Style.space(4)
+              Layout.leftMargin: Style.space(6)
+              Layout.rightMargin: Style.space(6)
+              height: 1
+              color: Util.alpha(Commons.Color.popups.text, 0.10)
+            }
+
+            NavTabItem {
+              sectionId: "presets"
+              icon: "󰆓"
+              label: strings.t("nav.presets")
+              badgeText: root.presetsLibrary && root.presetsLibrary.presets && root.presetsLibrary.presets.length > 0
+                ? String(root.presetsLibrary.presets.length)
+                : ""
+            }
+
             Item { Layout.fillHeight: true }
 
             Rectangle {
@@ -2328,6 +2723,40 @@ Item {
                 font.pixelSize: Style.font.caption
                 color: Commons.Color.urgent
                 wrapMode: Text.WordWrap
+              }
+            }
+
+            Rectangle {
+              visible: root.configSaveError.length > 0
+              Layout.fillWidth: true
+              implicitHeight: configSaveErrorRow.implicitHeight + Style.space(14)
+              radius: Style.cornerRadius
+              color: Util.alpha(Commons.Color.urgent, 0.14)
+              border.width: 1
+              border.color: Util.alpha(Commons.Color.urgent, 0.5)
+
+              RowLayout {
+                id: configSaveErrorRow
+                anchors.fill: parent
+                anchors.margins: Style.space(8)
+                spacing: Style.space(8)
+
+                PlainText {
+                  Layout.fillWidth: true
+                  text: root.configSaveError
+                  font.pixelSize: Style.font.caption
+                  color: Commons.Color.urgent
+                  wrapMode: Text.WordWrap
+                }
+
+                Button {
+                  text: "×"
+                  bordered: true
+                  foreground: Commons.Color.urgent
+                  accent: Commons.Color.urgent
+                  fontSize: Style.font.caption
+                  onClicked: root.configSaveError = ""
+                }
               }
             }
 
@@ -2948,6 +3377,7 @@ Item {
                   accent: Commons.Color.accent
                   onClicked: {
                     root.recordingSearchShortcut = false
+                    root.recordingDesktopAppsShortcut = false
                     root.recordingShortcut = !root.recordingShortcut
                     if (root.recordingShortcut) keyScope.forceActiveFocus()
                   }
@@ -4098,9 +4528,41 @@ Item {
               onToggled: root.patchConfig({ desktopAppsSearchEnabled: !root.cfg.desktopAppsSearchEnabled })
             }
 
+            RowLayout {
+              visible: root.cfg.desktopAppsSearchEnabled
+              Layout.fillWidth: true
+              spacing: Style.space(10)
+
+              PlainText {
+                text: strings.t("desktopAppsSearchPosition")
+                Layout.fillWidth: true
+              }
+
+              ButtonGroup {
+                value: root.cfg.desktopAppsSearchPosition
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                options: [
+                  { value: "top", label: strings.t("desktopAppsSearchPosition.top") },
+                  { value: "bottom", label: strings.t("desktopAppsSearchPosition.bottom") }
+                ]
+                onChanged: function(val) { root.patchConfig({ desktopAppsSearchPosition: val }) }
+              }
+            }
+
+            ToggleRow {
+              visible: root.cfg.desktopAppsSearchEnabled
+              label: strings.t("desktopAppsSearchFixed")
+              hint: strings.t("desktopAppsSearchFixedHint")
+              checked: root.cfg.desktopAppsSearchFixed
+              onToggled: root.patchConfig({ desktopAppsSearchFixed: !root.cfg.desktopAppsSearchFixed })
+            }
+
             SliderRow {
               visible: root.cfg.desktopAppsSearchEnabled
-              label: strings.t("desktopAppsSearchTopOffset")
+              label: root.cfg.desktopAppsSearchPosition === "bottom"
+                ? strings.t("desktopAppsSearchBottomOffset")
+                : strings.t("desktopAppsSearchTopOffset")
               valueText: Commons.I18n.formatNumber(root.cfg.desktopAppsSearchTopOffsetPercent, 2) + "%"
               value: root.cfg.desktopAppsSearchTopOffsetPercent
               minimum: 0.0
@@ -4278,6 +4740,7 @@ Item {
                   accent: Commons.Color.accent
                   onClicked: {
                     root.recordingShortcut = false
+                    root.recordingDesktopAppsShortcut = false
                     root.recordingSearchShortcut = !root.recordingSearchShortcut
                     if (root.recordingSearchShortcut) keyScope.forceActiveFocus()
                   }
@@ -4335,6 +4798,193 @@ Item {
             }
 
             ColumnLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(8)
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(8)
+
+                PlainText {
+                  text: strings.t("desktopAppsShortcutCurrent") + ":"
+                  color: Util.alpha(Commons.Color.popups.text, 0.72)
+                }
+                PlainText {
+                  text: root.detectedDesktopAppsShortcut.length > 0
+                    ? root.detectedDesktopAppsShortcut
+                    : strings.t("desktopAppsShortcutUnset")
+                  font.bold: root.detectedDesktopAppsShortcut.length > 0
+                  color: root.detectedDesktopAppsShortcut.length > 0
+                    ? Commons.Color.accent
+                    : Util.alpha(Commons.Color.popups.text, 0.58)
+                  Layout.fillWidth: true
+                  elide: Text.ElideRight
+                }
+                Button {
+                  visible: root.detectedDesktopAppsShortcut.length > 0
+                  text: strings.t("shortcutClear")
+                  bordered: true
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  fontSize: Style.font.caption
+                  onClicked: {
+                    root.recordingDesktopAppsShortcut = false
+                    root.clearDesktopAppsShortcut()
+                  }
+                }
+              }
+
+              Flow {
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+
+                Repeater {
+                  model: ShortcutHelper.DESKTOP_APPS_PRESETS
+                  delegate: Button {
+                    required property string modelData
+                    text: modelData
+                    bordered: true
+                    selected: root.desktopAppsShortcutDraft === modelData
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: {
+                      root.recordingDesktopAppsShortcut = false
+                      root.desktopAppsShortcutDraft = modelData
+                    }
+                  }
+                }
+              }
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+
+                TextField {
+                  id: desktopAppsShortcutInput
+                  Layout.fillWidth: true
+                  text: root.desktopAppsShortcutDraft
+                  placeholderText: strings.t("desktopAppsShortcutPlaceholder")
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  onTextEdited: {
+                    root.recordingDesktopAppsShortcut = false
+                    root.desktopAppsShortcutDraft = text
+                  }
+                  onAccepted: root.applyDesktopAppsShortcut(text)
+                }
+
+                Button {
+                  text: root.recordingDesktopAppsShortcut ? strings.t("shortcutRecording") : strings.t("shortcutRecord")
+                  bordered: true
+                  selected: root.recordingDesktopAppsShortcut
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  onClicked: {
+                    root.recordingShortcut = false
+                    root.recordingSearchShortcut = false
+                    root.recordingDesktopAppsShortcut = !root.recordingDesktopAppsShortcut
+                    if (root.recordingDesktopAppsShortcut) keyScope.forceActiveFocus()
+                  }
+                }
+
+                Button {
+                  text: root.applyingShortcut ? strings.t("shortcutSaving") : strings.t("shortcutApply")
+                  bordered: true
+                  selected: true
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  onClicked: {
+                    root.recordingDesktopAppsShortcut = false
+                    root.applyDesktopAppsShortcut(desktopAppsShortcutInput.text)
+                  }
+                }
+              }
+
+              PlainText {
+                visible: root.desktopAppsShortcutConflictOwner.length > 0
+                text: strings.t("shortcutConflict").arg(root.desktopAppsShortcutConflictOwner)
+                font.pixelSize: Style.font.caption
+                color: Commons.Color.urgent
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+              }
+
+              PlainText {
+                visible: root.desktopAppsShortcutStatus.length > 0
+                text: root.desktopAppsShortcutStatus
+                font.pixelSize: Style.font.caption
+                color: root.desktopAppsShortcutStatusError ? Commons.Color.urgent : Commons.Color.accent
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+              }
+
+              PlainText {
+                visible: root.detectedDesktopAppsShortcut.length === 0 && root.cfg.desktopAppsShortcutMode !== "timed"
+                text: strings.t("desktopAppsShortcutBehaviorUnboundHint")
+                font.pixelSize: Style.font.caption
+                color: Util.alpha(Commons.Color.popups.text, 0.58)
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+              }
+
+              ColumnLayout {
+                visible: root.detectedDesktopAppsShortcut.length > 0 || root.cfg.desktopAppsShortcutMode === "timed"
+                Layout.fillWidth: true
+                spacing: Style.space(6)
+
+                RowLayout {
+                  Layout.fillWidth: true
+                  spacing: Style.space(10)
+
+                  PlainText {
+                    text: strings.t("desktopAppsShortcutMode")
+                    Layout.fillWidth: true
+                  }
+
+                  ButtonGroup {
+                    options: [
+                      { label: strings.t("desktopAppsShortcutMode.toggle"), value: "toggle" },
+                      { label: strings.t("desktopAppsShortcutMode.timed"), value: "timed" }
+                    ]
+                    value: root.cfg.desktopAppsShortcutMode
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    onChanged: function(val) {
+                      const nextMode = val === "timed" ? "timed" : "toggle"
+                      root.patchConfig({ desktopAppsShortcutMode: nextMode })
+                    }
+                  }
+                }
+
+                PlainText {
+                  text: root.cfg.desktopAppsShortcutMode === "timed"
+                    ? strings.t("desktopAppsShortcutHint.timed")
+                    : strings.t("desktopAppsShortcutHint.toggle")
+                  font.pixelSize: Style.font.caption
+                  color: Util.alpha(Commons.Color.popups.text, 0.62)
+                  Layout.fillWidth: true
+                  wrapMode: Text.WordWrap
+                }
+
+                SliderRow {
+                  visible: root.cfg.desktopAppsShortcutMode === "timed"
+                  label: strings.t("desktopAppsAutoHideDelay")
+                  valueText: Commons.I18n.formatNumber(root.cfg.desktopAppsAutoHideDelay, 2) + " s"
+                  value: root.cfg.desktopAppsAutoHideDelay
+                  minimum: 0.0
+                  maximum: 30.0
+                  hardMinimum: 0.0
+                  hardMaximum: 300.0
+                  step: 0.25
+                  onValueEdited: function(v) {
+                    root.patchConfig({ desktopAppsAutoHideDelay: Math.round(v * 100) / 100 })
+                  }
+                }
+              }
+            }
+
+            ColumnLayout {
               visible: root.cfg.desktopAppsEnabled
               Layout.fillWidth: true
               spacing: Style.space(10)
@@ -4371,23 +5021,45 @@ Item {
                     fontSize: Style.font.caption
                     onClicked: root.selectSection("search")
                   }
-
-                  Button {
-                    text: root.cfg.desktopAppsSearchEnabled ? strings.t("desktopAppsSearchMirrorOn") : strings.t("desktopAppsSearchMirrorOff")
-                    bordered: true
-                    selected: root.cfg.desktopAppsSearchEnabled
-                    foreground: Commons.Color.popups.text
-                    accent: Commons.Color.accent
-                    fontSize: Style.font.caption
-                    onClicked: root.patchConfig({ desktopAppsSearchEnabled: !root.cfg.desktopAppsSearchEnabled })
-                  }
                 }
+              }
+
+              RowLayout {
+                visible: root.cfg.desktopAppsSearchEnabled
+                Layout.fillWidth: true
+                spacing: Style.space(10)
+
+                PlainText {
+                  text: strings.t("desktopAppsSearchPosition")
+                  Layout.fillWidth: true
+                }
+
+                ButtonGroup {
+                  value: root.cfg.desktopAppsSearchPosition
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  options: [
+                    { value: "top", label: strings.t("desktopAppsSearchPosition.top") },
+                    { value: "bottom", label: strings.t("desktopAppsSearchPosition.bottom") }
+                  ]
+                  onChanged: function(val) { root.patchConfig({ desktopAppsSearchPosition: val }) }
+                }
+              }
+
+              ToggleRow {
+                visible: root.cfg.desktopAppsSearchEnabled
+                label: strings.t("desktopAppsSearchFixed")
+                hint: strings.t("desktopAppsSearchFixedHint")
+                checked: root.cfg.desktopAppsSearchFixed
+                onToggled: root.patchConfig({ desktopAppsSearchFixed: !root.cfg.desktopAppsSearchFixed })
               }
 
               SliderRow {
                 visible: root.cfg.desktopAppsSearchEnabled
                 compact: true
-                label: strings.t("desktopAppsSearchTopOffset")
+                label: root.cfg.desktopAppsSearchPosition === "bottom"
+                  ? strings.t("desktopAppsSearchBottomOffset")
+                  : strings.t("desktopAppsSearchTopOffset")
                 valueText: Commons.I18n.formatNumber(root.cfg.desktopAppsSearchTopOffsetPercent, 2) + "%"
                 value: root.cfg.desktopAppsSearchTopOffsetPercent
                 minimum: 0.0
@@ -4410,6 +5082,50 @@ Item {
                     { value: "vertical", label: strings.t("desktopAppsScroll.vertical") }
                   ]
                   onChanged: function(val) { root.patchConfig({ desktopAppsScrollDirection: val }) }
+                }
+              }
+
+              RowLayout {
+                visible: root.cfg.desktopAppsScrollDirection === "vertical"
+                Layout.fillWidth: true
+                spacing: Style.space(10)
+
+                PlainText {
+                  text: strings.t("desktopAppsScrollbarPosition")
+                  Layout.fillWidth: true
+                }
+
+                ButtonGroup {
+                  value: root.cfg.desktopAppsScrollbarPosition
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  options: [
+                    { value: "left", label: strings.t("desktopAppsScrollbarPosition.left") },
+                    { value: "right", label: strings.t("desktopAppsScrollbarPosition.right") }
+                  ]
+                  onChanged: function(val) { root.patchConfig({ desktopAppsScrollbarPosition: val }) }
+                }
+              }
+
+              RowLayout {
+                visible: root.cfg.desktopAppsScrollDirection === "horizontal"
+                Layout.fillWidth: true
+                spacing: Style.space(10)
+
+                PlainText {
+                  text: strings.t("desktopAppsPageIndicatorPosition")
+                  Layout.fillWidth: true
+                }
+
+                ButtonGroup {
+                  value: root.cfg.desktopAppsPageIndicatorPosition
+                  foreground: Commons.Color.popups.text
+                  accent: Commons.Color.accent
+                  options: [
+                    { value: "top", label: strings.t("desktopAppsPageIndicatorPosition.top") },
+                    { value: "bottom", label: strings.t("desktopAppsPageIndicatorPosition.bottom") }
+                  ]
+                  onChanged: function(val) { root.patchConfig({ desktopAppsPageIndicatorPosition: val }) }
                 }
               }
 
@@ -4626,6 +5342,38 @@ Item {
             }
             }
 
+            // --- Studio Presets ---
+            PresetsPane {
+              visible: root.activeSection === "presets"
+              cfg: root.cfg
+              barPosition: root.barPosition
+              library: root.presetsLibrary
+              loadFailed: root.presetsLoadFailed
+              lastUndoSnapshot: root.lastPresetUndo
+              statusText: root.presetsStatus
+              statusError: root.presetsStatusError
+              onSavePresetRequested: function(name, categories, scopeMode, islandIds) {
+                root.saveNewPreset(name, categories, scopeMode, islandIds)
+              }
+              onApplyPresetRequested: function(preset, categories, targetMode, targetIslandId, sourceIslandId) {
+                root.applyStudioPreset(preset, categories, targetMode, targetIslandId, sourceIslandId)
+              }
+              onOverwritePresetRequested: function(preset) {
+                root.overwriteExistingPreset(preset)
+              }
+              onRenamePresetRequested: function(presetId, nextName) {
+                root.renameExistingPreset(presetId, nextName)
+              }
+              onDeletePresetRequested: function(presetId, presetName) {
+                root.deleteExistingPreset(presetId, presetName)
+              }
+              onUndoRequested: root.undoLastPresetLoad()
+              onDismissUndoRequested: root.lastPresetUndo = null
+              onHoverIslandChanged: function(islandId, hovered) {
+                root.setHoveredIslandPill(islandId, hovered)
+              }
+            }
+
             Item { Layout.preferredHeight: Style.space(4) }
           }
         }
@@ -4751,7 +5499,11 @@ Item {
         cancelText: strings.t("shortcutConfirmKeep")
         confirmText: strings.t("shortcutConfirmReplace")
         message: root.pendingConfirmOp && root.pendingConfirmOp.conflict && root.pendingConfirmOp.op
-          ? strings.t(root.pendingConfirmOp.ownerChanged ? "shortcutConfirmReplaceChangedMessage" : "shortcutConfirmReplaceMessage")
+          ? strings.t(
+              root.pendingConfirmOp.ownerChanged && root.pendingConfirmOp.conflict.ambiguous
+                ? "shortcutConfirmReplaceAmbiguousMessage"
+                : (root.pendingConfirmOp.ownerChanged ? "shortcutConfirmReplaceChangedMessage" : "shortcutConfirmReplaceMessage")
+            )
               .arg(root.pendingConfirmOp.conflict.combo)
               .arg(root.pendingConfirmOp.conflict.summary)
               .arg(root.targetActionLabelForScope(root.pendingConfirmOp.op.scope, root.pendingConfirmOp.op.label))

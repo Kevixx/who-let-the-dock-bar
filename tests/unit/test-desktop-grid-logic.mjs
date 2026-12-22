@@ -104,6 +104,26 @@ test("computeGridMetrics computes responsive screen geometry and guards extreme 
   assert.ok(roomy.tileWidth <= roomy.cellWidth - 6);
   assert.ok(roomy.tileHeight <= roomy.cellHeight - 6);
 
+  // Focus area is ALWAYS square across all tile styles, grid aspect ratios, and paddings.
+  assert.equal(m1080.tileWidth, m1080.tileHeight);
+  assert.equal(tight.tileWidth, tight.tileHeight);
+  assert.equal(roomy.tileWidth, roomy.tileHeight);
+  for (const style of ["clean", "glass", "iconOnly"]) {
+    for (const [cols, rows] of [[16, 2], [2, 10], [6, 4], [8, 5]]) {
+      for (const pad of [0, 28, 120, 300]) {
+        const gm = DesktopGrid.computeGridMetrics(1920, 1080, {
+          desktopAppsColumns: cols,
+          desktopAppsRows: rows,
+          desktopAppsTileStyle: style,
+          desktopAppsTilePaddingPercent: pad
+        });
+        assert.equal(gm.tileWidth, gm.tileHeight, `Expected square tile for ${style} ${cols}x${rows} pad=${pad}`);
+        assert.ok(gm.tileWidth <= gm.cellWidth - 6 || gm.tileWidth === gm.iconSize);
+        assert.ok(gm.tileHeight <= gm.cellHeight - 6 || gm.tileHeight === gm.iconSize);
+      }
+    }
+  }
+
   // 4K screen scales proportionally.
   const m4k = DesktopGrid.computeGridMetrics(3840, 2160, {
     desktopAppsColumns: 6,
@@ -249,4 +269,118 @@ test("computeGridMetrics reserves centered search bar geometry with zero overlap
   });
   assert.equal(lowerSearch.searchBarY, 180);
   assert.ok(lowerSearch.gridOffsetY > withSearch.gridOffsetY);
+
+  // Bottom search pill places search bar near the bottom edge with zero overlap
+  // against the grid (and reserves space for bottom horizontal page dots too).
+  const bottomSearch = DesktopGrid.computeGridMetrics(1600, 1000, {
+    desktopAppsColumns: 6,
+    desktopAppsRows: 5,
+    desktopAppsScrollDirection: "horizontal",
+    desktopAppsSearchEnabled: true,
+    desktopAppsSearchPosition: "bottom",
+    desktopAppsSearchTopOffsetPercent: 5.0,
+    desktopAppsPageIndicatorPosition: "bottom",
+    desktopAppsMarginTopPercent: 4,
+    desktopAppsMarginBottomPercent: 4
+  });
+  assert.equal(bottomSearch.searchPosition, "bottom");
+  assert.equal(bottomSearch.searchBarY, 1000 - bottomSearch.searchBarHeight - 50);
+  assert.ok(bottomSearch.gridOffsetY + bottomSearch.gridHeight <= bottomSearch.searchBarY - bottomSearch.searchBarGap - 30 + 1);
+
+  // Top page indicator + top search bar reserves clean space for both with zero overlap.
+  const topBoth = DesktopGrid.computeGridMetrics(1600, 1000, {
+    desktopAppsColumns: 6,
+    desktopAppsRows: 5,
+    desktopAppsScrollDirection: "horizontal",
+    desktopAppsSearchEnabled: true,
+    desktopAppsSearchPosition: "top",
+    desktopAppsSearchTopOffsetPercent: 4.0,
+    desktopAppsPageIndicatorPosition: "top",
+    desktopAppsMarginTopPercent: 4,
+    desktopAppsMarginBottomPercent: 4
+  });
+  assert.equal(topBoth.pageIndicatorPosition, "top");
+  assert.ok(topBoth.gridOffsetY >= topBoth.searchBarY + topBoth.searchBarHeight + topBoth.searchBarGap + 30);
+
+  // Vertical left scrollbar position propagates cleanly.
+  const leftScroll = DesktopGrid.computeGridMetrics(1600, 1000, {
+    desktopAppsScrollDirection: "vertical",
+    desktopAppsScrollbarPosition: "left"
+  });
+  assert.equal(leftScroll.scrollbarPosition, "left");
+
+  // Live filtering ranks direct/keyword matches cleanly while preserving custom order when empty.
+  const AppSearch = loadLib("AppSearch.js");
+  const apps = [
+    { id: "brave-browser", name: "Brave Web Browser", entry: { id: "brave-browser", name: "Brave Web Browser", keywords: ["internet"] } },
+    { id: "kitty", name: "Kitty", entry: { id: "kitty", name: "Kitty", genericName: "Terminal" } },
+    { id: "org.kde.kdenlive", name: "Kdenlive", entry: { id: "org.kde.kdenlive", name: "Kdenlive", comment: "Video Editor" } },
+    { id: "org.gnome.calculator", name: "Calculator", entry: { id: "org.gnome.calculator", name: "Calculator" } }
+  ];
+  const slots = { kitty: 0, "org.gnome.calculator": 1, "brave-browser": 2, "org.kde.kdenlive": 3 };
+  assert.deepEqual(
+    DesktopGrid.filterAppOrder(apps, slots, "", AppSearch.fuzzyScore),
+    ["kitty", "org.gnome.calculator", "brave-browser", "org.kde.kdenlive"]
+  );
+  assert.deepEqual(
+    DesktopGrid.filterAppOrder(apps, slots, "br", AppSearch.fuzzyScore),
+    ["brave-browser"]
+  );
+  assert.deepEqual(
+    DesktopGrid.filterAppOrder(apps, slots, "video", AppSearch.fuzzyScore),
+    ["org.kde.kdenlive"]
+  );
+  assert.deepEqual(
+    DesktopGrid.filterAppOrder(apps, slots, "k", AppSearch.fuzzyScore),
+    ["kitty", "org.kde.kdenlive"]
+  );
+  assert.deepEqual(
+    DesktopGrid.filterAppOrder(apps, slots, "no-match-xyz", AppSearch.fuzzyScore),
+    []
+  );
+});
+
+test("hitTestTileIndex matches centered tile cards across vertical scroll and horizontal pages and misses gutters", () => {
+  const m = DesktopGrid.computeGridMetrics(1600, 1000, {
+    desktopAppsColumns: 6,
+    desktopAppsRows: 5,
+    desktopAppsSearchEnabled: true,
+    desktopAppsSearchTopOffsetPercent: 3.5,
+    desktopAppsMarginTopPercent: 4,
+    desktopAppsMarginBottomPercent: 4,
+    desktopAppsMarginLeftPercent: 2,
+    desktopAppsMarginRightPercent: 2
+  });
+
+  // Vertical mode: full-height viewport with topPad = m.gridOffsetY.
+  const slot0CenterX = m.gridOffsetX + m.cellWidth / 2;
+  const slot0CenterY = m.gridOffsetY + m.cellHeight / 2;
+  assert.equal(
+    DesktopGrid.hitTestTileIndex(slot0CenterX, slot0CenterY, m, "vertical", 0, 0, m.gridOffsetY, m.gridOffsetX, 0, m.gridWidth, 1000, 10),
+    0
+  );
+
+  // Clicking empty gutter inside cell 0 (outside tileCard box) returns -1.
+  assert.equal(
+    DesktopGrid.hitTestTileIndex(m.gridOffsetX + 2, m.gridOffsetY + 2, m, "vertical", 0, 0, m.gridOffsetY, m.gridOffsetX, 0, m.gridWidth, 1000, 10),
+    -1
+  );
+
+  // Scrolled down by 1 row in vertical mode: same screen point now hits slot 6 (row 1, col 0).
+  assert.equal(
+    DesktopGrid.hitTestTileIndex(slot0CenterX, slot0CenterY, m, "vertical", 0, m.cellHeight, m.gridOffsetY, m.gridOffsetX, 0, m.gridWidth, 1000, 10),
+    6
+  );
+
+  // Horizontal paged mode: Page 1 (contentX = m.gridWidth) hits slot 30 at top-left cell center.
+  assert.equal(
+    DesktopGrid.hitTestTileIndex(slot0CenterX, slot0CenterY, m, "horizontal", m.gridWidth, 0, 0, m.gridOffsetX, m.gridOffsetY, m.gridWidth, m.gridHeight, 40),
+    30
+  );
+
+  // Out-of-range slot returns -1.
+  assert.equal(
+    DesktopGrid.hitTestTileIndex(m.gridOffsetX + 4 * m.cellWidth + m.cellWidth / 2, slot0CenterY, m, "vertical", 0, 0, m.gridOffsetY, m.gridOffsetX, 0, m.gridWidth, 1000, 2),
+    -1
+  );
 });

@@ -1017,7 +1017,7 @@ Item {
         offsetBottomPercent: placement.offsetBottomPercent,
         offsetLeftPercent: placement.offsetLeftPercent
       })
-      root.persistDockBarConfig(nextCfg)
+      if (!root.persistDockBarConfig(nextCfg)) return
     }
     if (posChanged) {
       setBarPosition(placement.position)
@@ -1139,8 +1139,9 @@ Item {
         standaloneDockVisibility: curVis,
         standaloneDockManaged: true
       })
-      root.persistDockBarConfig(nextCfg)
-      Util.execArgv(["omarchy-dock", "visibility", "off"])
+      if (root.persistDockBarConfig(nextCfg)) {
+        Util.execArgv(["omarchy-dock", "visibility", "off"])
+      }
     } catch (e) {}
   }
 
@@ -1160,12 +1161,14 @@ Item {
   }
 
   function persistDockBarConfig(nextCfg) {
-    const normalized = ConfigStore.normalize(nextCfg)
-    root.dockBarConfig = normalized
     // Never overwrite an existing config file on disk while initial loading
-    // has not completed or after a read/parse error on that file.
+    // has not completed or after a read/parse error on that file, and reject
+    // any oversized write rather than silently dropping unrelated settings.
     if (!root.dockBarConfigLoaded || root.dockBarConfigLoadFailed) return false
-    dockBarConfigFile.setText(ConfigStore.serialize(normalized))
+    const res = ConfigStore.serializeResult(nextCfg)
+    if (!res.ok) return false
+    root.dockBarConfig = res.config
+    dockBarConfigFile.setText(res.text)
     return true
   }
 
@@ -2147,6 +2150,8 @@ Item {
       if (move.from.region === move.to.region && targetIdx >= 0 && move.from.index >= 0 && move.from.index < targetIdx) {
         targetIdx = targetIdx - 1
       }
+      var nextAssigned = ConfigStore.assignWidgetToIsland(root.dockBarConfig, stableKey, targetIslandId, targetIdx)
+      if (!ConfigStore.serializeResult(nextAssigned).ok) return
       // Pulling a widget directly out of the tray drawer onto an extra island
       // must also move it out of shell.json's `tray` section.
       if (move.from.region === "tray") {
@@ -2163,7 +2168,6 @@ Item {
           })
         }
       }
-      var nextAssigned = ConfigStore.assignWidgetToIsland(root.dockBarConfig, stableKey, targetIslandId, targetIdx)
       root.persistDockBarConfig(nextAssigned)
       return
     }
@@ -2721,10 +2725,22 @@ Item {
   readonly property bool searchOverlayOpened: barSearchOverlay.opened
   readonly property bool appGridOpened: barAppGrid.opened
   readonly property string searchOverlayAnchorScreen: barSearchOverlay.activeAnchorScreenName
+  readonly property string searchOverlayQuery: barSearchOverlay.opened ? barSearchOverlay.queryText : ""
+  readonly property string searchOverlaySelectedAppId: barSearchOverlay.selectedAppId
 
-  function toggleSearchOverlay() {
+  function toggleSearchOverlay(targetScreen) {
     if (barAppGrid.opened) barAppGrid.close()
-    barSearchOverlay.toggle()
+    if (barSearchOverlay.opened) {
+      desktopAppScreen.clearAllPersistedFilters()
+      barSearchOverlay.close()
+      return
+    }
+    var gridCtx = desktopAppScreen.activeGridSearchContext(targetScreen || null)
+    if (gridCtx && gridCtx.anchor) {
+      barSearchOverlay.open(gridCtx.anchor, gridCtx.initialQuery || "")
+    } else {
+      barSearchOverlay.open(null, "")
+    }
   }
 
   function openSearchOverlayAt(anchor, initialQuery) {
@@ -2738,6 +2754,52 @@ Item {
 
   function backspaceSearchOverlayInput() {
     barSearchOverlay.backspacePendingInput()
+  }
+
+  function handleSearchBackdropClick(screen, x, y, button, query) {
+    return desktopAppScreen.handleBackdropClick(screen, x, y, button, query)
+  }
+
+  function clearGridSearchQuery() {
+    desktopAppScreen.clearAllPersistedFilters()
+  }
+
+  function toggleDesktopApps() {
+    if (!root.dockBarConfig) return
+    if (root.dockBarConfig.desktopAppsShortcutMode === "timed") {
+      if (!root.dockBarConfig.desktopAppsEnabled) {
+        var enableCfg = ConfigStore.withPatch(root.dockBarConfig, {
+          desktopAppsEnabled: true
+        })
+        if (!root.persistDockBarConfig(enableCfg)) return
+        root.desktopAppsTimedVisible = true
+        root.syncDesktopAppsTimedHideTimer()
+        return
+      }
+      var nextShown = !root.desktopAppsTimedVisible
+      root.desktopAppsTimedVisible = nextShown
+      if (!nextShown) {
+        desktopAppsTimedHideTimer.stop()
+        desktopAppScreen.clearAllPersistedFilters()
+        if (barSearchOverlay.opened && barSearchOverlay.anchoredToGrid) {
+          barSearchOverlay.close()
+        }
+      } else {
+        root.syncDesktopAppsTimedHideTimer()
+      }
+      return
+    }
+    var nextEnabled = !root.dockBarConfig.desktopAppsEnabled
+    var nextCfg = ConfigStore.withPatch(root.dockBarConfig, {
+      desktopAppsEnabled: nextEnabled
+    })
+    if (!root.persistDockBarConfig(nextCfg)) return
+    if (!nextEnabled) {
+      desktopAppScreen.clearAllPersistedFilters()
+      if (barSearchOverlay.opened && barSearchOverlay.anchoredToGrid) {
+        barSearchOverlay.close()
+      }
+    }
   }
 
   function previewIsland(islandId) {
@@ -2800,6 +2862,10 @@ Item {
       root.toggleSearchOverlay()
     }
 
+    function toggleDesktopApps(): void {
+      root.toggleDesktopApps()
+    }
+
     function previewIsland(islandId: string): void {
       root.previewIsland(islandId)
     }
@@ -2820,6 +2886,19 @@ Item {
       if (list[i] && list[i].name === target) return list[i]
     }
     return list.length > 0 ? list[0] : null
+  }
+
+  // Strict monitor lookup with no fallback to Quickshell.screens[0], ensuring
+  // display-targeted surfaces (like DesktopAppScreen) never spill onto another
+  // monitor during hot-unplug transitions.
+  function exactScreenByName(name) {
+    var target = String(name || "")
+    if (!target) return null
+    var list = Quickshell.screens
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].name === target) return list[i]
+    }
+    return null
   }
 
   function allPanels() {
@@ -2935,9 +3014,65 @@ Item {
     onAppLaunched: desktopAppScreen.noteExternalLaunch()
   }
 
+  property bool desktopAppsTimedVisible: false
+  readonly property string desktopAppsShortcutMode: dockBarConfig ? String(dockBarConfig.desktopAppsShortcutMode || "toggle") : "toggle"
+  readonly property bool desktopAppsTimedMode: !!(dockBarConfig && dockBarConfig.desktopAppsEnabled && desktopAppsShortcutMode === "timed")
+  readonly property int desktopAppsAutoHideDelayMs: Math.max(0, Math.round(Number(dockBarConfig && dockBarConfig.desktopAppsAutoHideDelay !== undefined ? dockBarConfig.desktopAppsAutoHideDelay : 5.0) * 1000))
+  readonly property bool settingsPanelOpened: !!(root.shell && typeof root.shell.isOpen === "function" && root.shell.isOpen(ConfigStore.PLUGIN_ID))
+  readonly property bool desktopAppsShown: !!(dockBarConfig && dockBarConfig.desktopAppsEnabled)
+    && (!desktopAppsTimedMode || desktopAppsTimedVisible || settingsPanelOpened)
+  readonly property bool desktopAppsHoldOpen: desktopAppScreen.interactiveHold
+    || (barSearchOverlay.opened && barSearchOverlay.anchoredToGrid)
+    || settingsPanelOpened
+  readonly property bool desktopAppsTimedHideShouldRun: desktopAppsTimedMode
+    && desktopAppsTimedVisible
+    && !desktopAppsHoldOpen
+
+  onDesktopAppsTimedModeChanged: {
+    if (!desktopAppsTimedMode) {
+      root.desktopAppsTimedVisible = false
+      desktopAppsTimedHideTimer.stop()
+    }
+  }
+
+  onDesktopAppsTimedHideShouldRunChanged: syncDesktopAppsTimedHideTimer()
+  onDesktopAppsAutoHideDelayMsChanged: {
+    if (root.desktopAppsTimedHideShouldRun) desktopAppsTimedHideTimer.restart()
+  }
+
+  function syncDesktopAppsTimedHideTimer() {
+    if (!root.desktopAppsTimedHideShouldRun) {
+      desktopAppsTimedHideTimer.stop()
+    } else {
+      desktopAppsTimedHideTimer.restart()
+    }
+  }
+
+  function bumpDesktopAppsTimer() {
+    if (root.desktopAppsTimedHideShouldRun) {
+      desktopAppsTimedHideTimer.restart()
+    }
+  }
+
+  Timer {
+    id: desktopAppsTimedHideTimer
+    interval: root.desktopAppsAutoHideDelayMs
+    repeat: false
+    onTriggered: {
+      if (root.desktopAppsTimedHideShouldRun) {
+        root.desktopAppsTimedVisible = false
+        desktopAppScreen.clearAllPersistedFilters()
+        if (barSearchOverlay.opened && barSearchOverlay.anchoredToGrid) {
+          barSearchOverlay.close()
+        }
+      }
+    }
+  }
+
   DesktopAppScreen {
     id: desktopAppScreen
     bar: root
+    onUserActivity: root.bumpDesktopAppsTimer()
   }
 
   readonly property string mainIslandPanelSignature: {
@@ -3202,7 +3337,7 @@ Item {
       function hideTooltip(target) { root.hideTooltip(target) }
       function clearTooltip() { root.clearTooltip() }
       function toggleAppGrid() { root.toggleAppGrid() }
-      function toggleSearchOverlay() { root.toggleSearchOverlay() }
+      function toggleSearchOverlay() { root.toggleSearchOverlay(barWindow.screen) }
       function openSettings(islandId) { root.openSettings(islandId !== undefined ? islandId : barWindow.islandId) }
       function registerClickTarget(target) { root.registerClickTarget(target) }
       function unregisterClickTarget(target) { root.unregisterClickTarget(target) }

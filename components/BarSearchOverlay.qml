@@ -46,6 +46,12 @@ Item {
   readonly property string activeAnchorScreenName: opened && anchoredToGrid
     ? String(anchorRect.screenName || "")
     : ""
+  readonly property string selectedAppId: {
+    if (!opened || selectedIndex < 0 || selectedIndex >= results.length) return ""
+    const item = results[selectedIndex]
+    if (!item || item.kind !== "app" || !item.entry) return ""
+    return DockLogic.normalizeId(item.entry.id)
+  }
 
   // Live Omarchy menu & settings index (watched directly from Omarchy's JSONC files).
   readonly property string homeDir: Quickshell.env("HOME") || ""
@@ -90,7 +96,9 @@ Item {
   }
   readonly property int cardY: {
     if (!anchoredToGrid) return Math.round(Math.max(Style.space(56), panel.height * 0.16))
-    const desired = Math.round(Number(anchorRect.y || 0))
+    const desired = anchorRect.position === "bottom"
+      ? Math.round(Number(anchorRect.y || 0) + Number(anchorRect.height || 0) - cardHeight)
+      : Math.round(Number(anchorRect.y || 0))
     return Math.max(Style.space(12), Math.min(panel.height - cardHeight - Style.space(12), desired))
   }
 
@@ -293,30 +301,35 @@ Item {
       return
     }
     if (item.kind === "app") {
+      if (root.bar && typeof root.bar.clearGridSearchQuery === "function") root.bar.clearGridSearchQuery()
       root.appLaunched()
       root.close()
       root.launchApp(item.entry)
       return
     }
     if (item.kind === "setting") {
+      if (root.bar && typeof root.bar.clearGridSearchQuery === "function") root.bar.clearGridSearchQuery()
       root.appLaunched()
       root.close()
       root.openOmarchySetting(item)
       return
     }
     if (item.kind === "terminal") {
+      if (root.bar && typeof root.bar.clearGridSearchQuery === "function") root.bar.clearGridSearchQuery()
       root.appLaunched()
       root.close()
       root.runInTerminal(item.command)
       return
     }
     if (item.kind === "url") {
+      if (root.bar && typeof root.bar.clearGridSearchQuery === "function") root.bar.clearGridSearchQuery()
       root.appLaunched()
       root.close()
       root.openInBrowser(item.url)
       return
     }
     if (item.kind === "web") {
+      if (root.bar && typeof root.bar.clearGridSearchQuery === "function") root.bar.clearGridSearchQuery()
       root.appLaunched()
       root.close()
       root.launchWebAction(item)
@@ -326,6 +339,7 @@ Item {
   function runQueryInTerminalDirectly() {
     const parsed = SearchEngine.parseTerminalCommand(root.queryText)
     const cmd = parsed ? parsed.command : String(root.queryText || "").trim()
+    if (root.bar && typeof root.bar.clearGridSearchQuery === "function") root.bar.clearGridSearchQuery()
     root.appLaunched()
     root.close()
     root.runInTerminal(cmd)
@@ -334,6 +348,7 @@ Item {
   function searchWebDirectly() {
     const action = SearchEngine.buildBrowserSearchItem(root.queryText, browserProbe.browserSearch)
     if (!action) return
+    if (root.bar && typeof root.bar.clearGridSearchQuery === "function") root.bar.clearGridSearchQuery()
     root.appLaunched()
     root.close()
     root.launchWebAction(action)
@@ -477,7 +492,7 @@ Item {
     Rectangle {
       anchors.fill: parent
       color: Commons.Color.menu.scrim
-      opacity: panel.contentRevealed && root.opened ? (root.anchoredToGrid ? 0.34 : 0.55) : 0
+      opacity: panel.contentRevealed && root.opened ? (root.anchoredToGrid ? 0.22 : 0.55) : 0
 
       Behavior on opacity {
         NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic }
@@ -487,7 +502,23 @@ Item {
     MouseArea {
       anchors.fill: parent
       acceptedButtons: Qt.LeftButton | Qt.RightButton
-      onClicked: root.close()
+      onClicked: function(mouse) {
+        const targetScreen = panel.screen
+        const query = String(root.queryText || "").trim()
+        if (targetScreen && root.bar && typeof root.bar.handleSearchBackdropClick === "function") {
+          const outcome = root.bar.handleSearchBackdropClick(targetScreen, mouse.x, mouse.y, mouse.button, query)
+          if (outcome === "launched") {
+            root.appLaunched()
+            root.close()
+            return
+          }
+          if (outcome === "context-menu" || outcome === "persisted") {
+            root.close()
+            return
+          }
+        }
+        root.close()
+      }
     }
 
     BorderSurface {
@@ -580,6 +611,7 @@ Item {
 
                 Keys.onPressed: function(event) {
                   if (event.key === Qt.Key_Escape) {
+                    if (root.bar && typeof root.bar.clearGridSearchQuery === "function") root.bar.clearGridSearchQuery()
                     root.close()
                     event.accepted = true
                     return

@@ -1408,9 +1408,15 @@ test("search bar config defaults, normalization, island assignment & deletion fa
 test("wallpaper app screen config defaults, normalization, clamping, and order sanitization", () => {
   const def = ConfigStore.defaults();
   assert.equal(def.desktopAppsEnabled, false);
+  assert.equal(def.desktopAppsShortcutMode, "toggle");
+  assert.equal(def.desktopAppsAutoHideDelay, 5);
   assert.equal(def.desktopAppsSearchEnabled, false);
+  assert.equal(def.desktopAppsSearchPosition, "top");
+  assert.equal(def.desktopAppsSearchFixed, false);
   assert.equal(def.desktopAppsSearchTopOffsetPercent, 3.5);
   assert.equal(def.desktopAppsScrollDirection, "horizontal");
+  assert.equal(def.desktopAppsScrollbarPosition, "right");
+  assert.equal(def.desktopAppsPageIndicatorPosition, "bottom");
   assert.equal(def.desktopAppsTileStyle, "clean");
   assert.equal(def.desktopAppsColumns, 6);
   assert.equal(def.desktopAppsRows, 4);
@@ -1421,9 +1427,15 @@ test("wallpaper app screen config defaults, normalization, clamping, and order s
 
   const norm = ConfigStore.normalize({
     desktopAppsEnabled: true,
+    desktopAppsShortcutMode: "timed",
+    desktopAppsAutoHideDelay: 7.256,
     desktopAppsSearchEnabled: true,
+    desktopAppsSearchPosition: "bottom",
+    desktopAppsSearchFixed: true,
     desktopAppsSearchTopOffsetPercent: 12.345,
     desktopAppsScrollDirection: "vertical",
+    desktopAppsScrollbarPosition: "left",
+    desktopAppsPageIndicatorPosition: "top",
     desktopAppsTileStyle: "iconOnly",
     desktopAppsColumns: 99,
     desktopAppsRows: 1,
@@ -1437,9 +1449,15 @@ test("wallpaper app screen config defaults, normalization, clamping, and order s
     desktopAppsOrder: ["Brave.desktop", "kitty", "brave", "bad\nname", ""]
   });
   assert.equal(norm.desktopAppsEnabled, true);
+  assert.equal(norm.desktopAppsShortcutMode, "timed");
+  assert.equal(norm.desktopAppsAutoHideDelay, 7.26);
   assert.equal(norm.desktopAppsSearchEnabled, true);
+  assert.equal(norm.desktopAppsSearchPosition, "bottom");
+  assert.equal(norm.desktopAppsSearchFixed, true);
   assert.equal(norm.desktopAppsSearchTopOffsetPercent, 12.35);
   assert.equal(norm.desktopAppsScrollDirection, "vertical");
+  assert.equal(norm.desktopAppsScrollbarPosition, "left");
+  assert.equal(norm.desktopAppsPageIndicatorPosition, "top");
   assert.equal(norm.desktopAppsTileStyle, "iconOnly");
   assert.equal(norm.desktopAppsColumns, 16);
   assert.equal(norm.desktopAppsRows, 2);
@@ -1453,14 +1471,25 @@ test("wallpaper app screen config defaults, normalization, clamping, and order s
   assert.deepEqual(norm.desktopAppsOrder, ["brave", "kitty", "badname"]);
 
   const fallback = ConfigStore.normalize({
+    desktopAppsShortcutMode: "hover",
+    desktopAppsAutoHideDelay: 999,
+    desktopAppsSearchPosition: "middle",
+    desktopAppsScrollbarPosition: "center",
+    desktopAppsPageIndicatorPosition: "left",
     desktopAppsScrollDirection: "diagonal",
     desktopAppsTileStyle: "neon"
   });
+  assert.equal(fallback.desktopAppsShortcutMode, "toggle");
+  assert.equal(fallback.desktopAppsAutoHideDelay, 300);
+  assert.equal(ConfigStore.normalize({ desktopAppsAutoHideDelay: -5 }).desktopAppsAutoHideDelay, 0);
+  assert.equal(fallback.desktopAppsSearchPosition, "top");
+  assert.equal(fallback.desktopAppsScrollbarPosition, "right");
+  assert.equal(fallback.desktopAppsPageIndicatorPosition, "bottom");
   assert.equal(fallback.desktopAppsScrollDirection, "horizontal");
   assert.equal(fallback.desktopAppsTileStyle, "clean");
 });
 
-test("parseJsonResult reports load errors cleanly and serialize always stays within MAX_CONFIG_CHARS", () => {
+test("parseJsonResult reports load errors cleanly and serializeResult rejects oversized saves without dropping settings", () => {
   // Structured error reporting distinguishes valid configs from empty, malformed, oversized, and non-object inputs.
   assert.equal(ConfigStore.parseJsonResult("").ok, false);
   assert.equal(ConfigStore.parseJsonResult("").error, "empty");
@@ -1471,7 +1500,7 @@ test("parseJsonResult reports load errors cleanly and serialize always stays wit
   assert.equal(ConfigStore.parseJsonResult("x".repeat(ConfigStore.MAX_CONFIG_CHARS + 1)).ok, false);
   assert.equal(ConfigStore.parseJsonResult("x".repeat(ConfigStore.MAX_CONFIG_CHARS + 1)).error, "too_large");
 
-  // 512 maximum-length (160-char) app IDs must never serialize past MAX_CONFIG_CHARS.
+  // Large normalized desktopAppsOrder fits losslessly within MAX_CONFIG_CHARS.
   const hugeOrder = [];
   for (let i = 0; i < 512; i++) {
     const suffix = "-" + String(i).padStart(4, "0");
@@ -1482,17 +1511,17 @@ test("parseJsonResult reports load errors cleanly and serialize always stays wit
     desktopAppsEnabled: true,
     desktopAppsOrder: hugeOrder
   });
-  const serializedHuge = ConfigStore.serialize(withHugeOrder);
-  assert.ok(serializedHuge.length <= ConfigStore.MAX_CONFIG_CHARS, `Expected <= ${ConfigStore.MAX_CONFIG_CHARS}, got ${serializedHuge.length}`);
-  const parsedHuge = ConfigStore.parseJsonResult(serializedHuge);
+  const serHugeRes = ConfigStore.serializeResult(withHugeOrder);
+  assert.equal(serHugeRes.ok, true);
+  assert.ok(serHugeRes.text.length <= ConfigStore.MAX_CONFIG_CHARS, `Expected <= ${ConfigStore.MAX_CONFIG_CHARS}, got ${serHugeRes.text.length}`);
+  const parsedHuge = ConfigStore.parseJsonResult(serHugeRes.text);
   assert.equal(parsedHuge.ok, true);
   assert.equal(parsedHuge.config.visibilityMode, "timed");
   assert.equal(parsedHuge.config.desktopAppsEnabled, true);
-  assert.ok(parsedHuge.config.desktopAppsOrder.length > 100);
-  assert.equal(parsedHuge.config.desktopAppsOrder[0], hugeOrder[0]);
+  assert.deepEqual(parsedHuge.config.desktopAppsOrder, withHugeOrder.desktopAppsOrder);
 
-  // Extreme stress test: 12 maxed-out islands (long image paths + 64 long widget keys each) + 512 long app IDs
-  // still serializes within MAX_CONFIG_CHARS and parses back with ok: true.
+  // Oversized config (e.g. 12 maxed-out islands + huge app order) MUST be rejected
+  // cleanly rather than silently discarding desktopAppsOrder, island widgets, or islands.
   const hugeIslands = [];
   for (let i = 0; i < ConfigStore.MAX_ISLANDS; i++) {
     const widgets = [];
@@ -1518,9 +1547,33 @@ test("parseJsonResult reports load errors cleanly and serialize always stays wit
     islands: hugeIslands,
     desktopAppsOrder: hugeOrder
   });
-  const serializedExtreme = ConfigStore.serialize(extremeCfg);
-  assert.ok(serializedExtreme.length <= ConfigStore.MAX_CONFIG_CHARS, `Expected <= ${ConfigStore.MAX_CONFIG_CHARS}, got ${serializedExtreme.length}`);
-  const parsedExtreme = ConfigStore.parseJsonResult(serializedExtreme);
-  assert.equal(parsedExtreme.ok, true);
-  assert.equal(parsedExtreme.config.visibilityMode, "hover");
+  const extremeRes = ConfigStore.serializeResult(extremeCfg);
+  assert.equal(extremeRes.ok, false);
+  assert.equal(extremeRes.error, "too_large");
+  assert.equal(extremeRes.text, "");
+  assert.equal(ConfigStore.serialize(extremeCfg), "");
+  // Returned config object stays completely intact (zero islands or widgets discarded).
+  assert.equal(extremeRes.config.islands.length, ConfigStore.MAX_ISLANDS);
+  assert.equal(extremeRes.config.islands[0].widgets.length, 64);
+  assert.equal(extremeRes.config.desktopAppsOrder.length, withHugeOrder.desktopAppsOrder.length);
+
+  // Near-limit config whose pretty JSON exceeds MAX_CONFIG_CHARS but whose compact
+  // JSON fits succeeds losslessly without dropping any island, widget, or app order.
+  const compactIslands = hugeIslands.slice(0, 3);
+  const compactCfg = ConfigStore.withPatch(ConfigStore.defaults(), {
+    islands: compactIslands,
+    desktopAppsOrder: hugeOrder
+  });
+  const prettyLen = (JSON.stringify(compactCfg, null, 2) + "\n").length;
+  const compactLen = (JSON.stringify(compactCfg) + "\n").length;
+  assert.ok(prettyLen > ConfigStore.MAX_CONFIG_CHARS, `Expected prettyLen > limit, got ${prettyLen}`);
+  assert.ok(compactLen <= ConfigStore.MAX_CONFIG_CHARS, `Expected compactLen <= limit, got ${compactLen}`);
+  const compactRes = ConfigStore.serializeResult(compactCfg);
+  assert.equal(compactRes.ok, true);
+  assert.equal(compactRes.text.length, compactLen);
+  const parsedCompact = ConfigStore.parseJsonResult(compactRes.text);
+  assert.equal(parsedCompact.ok, true);
+  assert.equal(parsedCompact.config.islands.length, 3);
+  assert.equal(parsedCompact.config.islands[2].widgets.length, 64);
+  assert.deepEqual(parsedCompact.config.desktopAppsOrder, compactCfg.desktopAppsOrder);
 });

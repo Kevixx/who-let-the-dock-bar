@@ -1,4 +1,5 @@
 import QtQuick
+import "../../lib/AppSearch.js" as AppSearch
 import "../../lib/ConfigStore.js" as ConfigStore
 import "../../lib/DesktopGridLogic.js" as DesktopGridLogic
 
@@ -71,6 +72,7 @@ Item {
   Component.onCompleted: {
     // 10 apps in a 4x2 grid => 2 horizontal pages (8 on page 0, 2 on page 1).
     expect(root.pageCount === 2, "expected 2 pages, got " + root.pageCount)
+    expect(root.metrics.tileWidth === root.metrics.tileHeight, "expected square tile focus area")
     const first = rep.itemAt(0)
     const ninth = rep.itemAt(8)
     expect(first.x === 0 && first.y === 0, "expected a1 at (0,0)")
@@ -96,6 +98,8 @@ Item {
     expect(root.metrics.searchBarY === Math.round(root.height * 0.12), "expected searchBarY to follow top offset")
     expect(root.metrics.gridOffsetY > yBeforeSearch, "expected gridOffsetY to shift below search pill")
     expect(root.metrics.gridOffsetY >= root.metrics.searchBarY + root.metrics.searchBarHeight + root.metrics.searchBarGap, "expected zero overlap between search pill and grid")
+    const filtered = DesktopGridLogic.filterAppOrder(root.apps, root.slotMap, "App 10", AppSearch.fuzzyScore)
+    expect(filtered.length === 1 && filtered[0] === "a10", "expected filterAppOrder to match only a10")
 
     console.log("PASS: test-desktop-grid.qml")
     Qt.quit()

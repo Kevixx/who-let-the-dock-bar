@@ -34,7 +34,8 @@ io.github.kevixx.who-let-the-dock-bar/
 │   ├── ColorPickerField.qml   # Swatches, #RRGGBB input & 2D HSV color picker
 │   ├── DefaultBrowserProbe.qml# Live default browser & native search engine probe
 │   ├── DesktopAppScreen.qml   # Phone-style drag-to-reorder wallpaper app screen (WlrLayer.Bottom)
-│   └── DockStrip.qml          # Scrollable embedded app dock, edge-fade mask & context menu
+│   ├── DockStrip.qml          # Scrollable embedded app dock, edge-fade mask & context menu
+│   └── PresetsPane.qml        # Save/load studio & selective bar/island presets UI
 ├── lib/                       # Pure JS domain modules (no Qt/QML dependencies; unit-testable)
 │   ├── AppSearch.js           # Desktop entry matching & relevance ranking
 │   ├── BarModel.js            # Section ordering, drag rooms, cutouts & fullscreen math
@@ -42,6 +43,7 @@ io.github.kevixx.who-let-the-dock-bar/
 │   ├── DesktopGridLogic.js    # Wallpaper app grid ordering, compact reorder, pagination & geometry
 │   ├── DockLogic.js           # Pin ordering, running app merge, scroll & drop calculations
 │   ├── OmarchySettingsSearch.js # Dynamic Omarchy menu JSONC parser, i18n merger & safe route search
+│   ├── PresetStore.js         # Selective studio & bar/island preset capture, apply & library storage
 │   ├── SearchEngine.js        # Safe math evaluator, default browser search, URL & terminal ranking
 │   └── ShortcutHelper.js      # Safe Hyprland bindings.lua managed-block parser/writer
 ├── i18n/                      # Localization strings
