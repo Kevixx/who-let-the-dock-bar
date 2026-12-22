@@ -984,6 +984,7 @@ Item {
       if (!isl) return
       var islChanged = placement.position !== isl.position
         || placement.barAlignment !== isl.barAlignment
+        || placement.crossAlignment !== isl.crossAlignment
         || Math.abs(placement.offsetTopPercent - isl.offsetTopPercent) >= 0.005
         || Math.abs(placement.offsetRightPercent - isl.offsetRightPercent) >= 0.005
         || Math.abs(placement.offsetBottomPercent - isl.offsetBottomPercent) >= 0.005
@@ -992,6 +993,7 @@ Item {
       var nextIslCfg = ConfigStore.updateIsland(cur, moveIslandId, {
         position: placement.position,
         barAlignment: placement.barAlignment,
+        crossAlignment: placement.crossAlignment,
         offsetTopPercent: placement.offsetTopPercent,
         offsetRightPercent: placement.offsetRightPercent,
         offsetBottomPercent: placement.offsetBottomPercent,
@@ -1003,6 +1005,7 @@ Item {
 
     var posChanged = placement.position !== root.configuredPosition
     var cfgChanged = placement.barAlignment !== cur.barAlignment
+      || placement.crossAlignment !== cur.crossAlignment
       || Math.abs(placement.offsetTopPercent - cur.offsetTopPercent) >= 0.005
       || Math.abs(placement.offsetRightPercent - cur.offsetRightPercent) >= 0.005
       || Math.abs(placement.offsetBottomPercent - cur.offsetBottomPercent) >= 0.005
@@ -1013,6 +1016,7 @@ Item {
     if (cfgChanged) {
       var nextCfg = ConfigStore.withPatch(cur, {
         barAlignment: placement.barAlignment,
+        crossAlignment: placement.crossAlignment,
         offsetTopPercent: placement.offsetTopPercent,
         offsetRightPercent: placement.offsetRightPercent,
         offsetBottomPercent: placement.offsetBottomPercent,
@@ -2921,12 +2925,12 @@ Item {
   }
 
   function previewIsland(islandId) {
-    var targetId = String(islandId || "")
+    var targetSpec = String(islandId || "").trim()
     var list = allPanels()
     for (var i = 0; i < list.length; i++) {
       var p = list[i]
       if (!p) continue
-      if (!targetId || targetId === "all" || p.islandId === targetId) {
+      if (!targetSpec || ConfigStore.matchesIslandTarget(targetSpec, p.islandId)) {
         p.triggerPreviewHide()
       }
     }
@@ -3371,8 +3375,7 @@ Item {
     property bool islandPreviewHidden: false
     property bool islandPreviewShown: false
     property bool islandTimedHidden: false
-    readonly property bool islandSpotlightActive: root.highlightedIslandId === "all"
-      || (root.highlightedIslandId.length > 0 && root.highlightedIslandId === islandId)
+    readonly property bool islandSpotlightActive: ConfigStore.matchesIslandTarget(root.highlightedIslandId, islandId)
     readonly property real stripScreenX: (surfaceEdge === "right" && screen ? Math.max(0, screen.width - width) : 0) + barStrip.x
     readonly property real stripScreenY: (surfaceEdge === "bottom" && screen ? Math.max(0, screen.height - height) : 0) + barStrip.y
     readonly property real stripScreenW: Math.max(1, barStrip.width)
@@ -4036,11 +4039,13 @@ Item {
     readonly property var outerFlares: ConfigStore.resolveOuterFlareMargins(barWindow.islandCfg, baseCornerRadii, barWindow.islandVertical)
     readonly property real outerAlongStart: barWindow.islandVertical ? outerFlares.top : outerFlares.left
     readonly property real outerAlongEnd: barWindow.islandVertical ? outerFlares.bottom : outerFlares.right
-    readonly property real maxPillLength: Math.max(
-      barWindow.thickness,
-      (barWindow.islandVertical ? barWindow.height : barWindow.width)
-        - barWindow.alongStartMargin - barWindow.alongEndMargin
-        - barWindow.outerAlongStart - barWindow.outerAlongEnd
+    readonly property real maxPillLength: ConfigStore.resolveMaxPillLength(
+      barWindow.islandCfg,
+      barWindow.islandConfiguredPosition,
+      barWindow.islandVertical ? barWindow.height : barWindow.width,
+      barWindow.outerAlongStart,
+      barWindow.outerAlongEnd,
+      barWindow.thickness
     )
     readonly property real rawPillLength: barContentLoader.item ? Number(barContentLoader.item.contentExtent || 0) : 0
     readonly property real targetPillLength: ConfigStore.resolvePillLength(barWindow.islandCfg, rawPillLength, maxPillLength, barWindow.thickness)
@@ -4081,18 +4086,12 @@ Item {
       readonly property real maxRestX: Math.max(minRestX, parent.width - width - (!barWindow.islandVertical && flareBoxWidth <= parent.width ? outerFlares.right : 0))
       readonly property real minRestY: barWindow.islandVertical && flareBoxHeight <= parent.height ? outerFlares.top : 0
       readonly property real maxRestY: Math.max(minRestY, parent.height - height - (barWindow.islandVertical && flareBoxHeight <= parent.height ? outerFlares.bottom : 0))
-      readonly property real rawRestX: barWindow.islandVertical
-        ? (barWindow.islandPosition === "right" ? parent.width - width - barWindow.floatEdgeMargin : barWindow.floatEdgeMargin)
-        : (barWindow.islandBarAlignment === "start" ? barWindow.edgeOffsetLeft + outerFlares.left
-          : (barWindow.islandBarAlignment === "end" ? parent.width - width - barWindow.edgeOffsetRight - outerFlares.right
-            : barWindow.edgeOffsetLeft + outerFlares.left + (parent.width - barWindow.edgeOffsetLeft - barWindow.edgeOffsetRight - outerFlares.left - outerFlares.right - width) / 2))
-      readonly property real rawRestY: barWindow.islandVertical
-        ? (barWindow.islandBarAlignment === "start" ? barWindow.edgeOffsetTop + outerFlares.top
-          : (barWindow.islandBarAlignment === "end" ? parent.height - height - barWindow.edgeOffsetBottom - outerFlares.bottom
-            : barWindow.edgeOffsetTop + outerFlares.top + (parent.height - barWindow.edgeOffsetTop - barWindow.edgeOffsetBottom - outerFlares.top - outerFlares.bottom - height) / 2))
-        : (barWindow.islandPosition === "bottom" ? parent.height - height - barWindow.floatEdgeMargin : barWindow.floatEdgeMargin)
-      readonly property real restX: Math.max(minRestX, Math.min(maxRestX, rawRestX))
-      readonly property real restY: Math.max(minRestY, Math.min(maxRestY, rawRestY))
+      readonly property real restX: barWindow.islandVertical
+        ? Math.max(minRestX, Math.min(maxRestX, barWindow.islandPosition === "right" ? parent.width - width - barWindow.floatEdgeMargin : barWindow.floatEdgeMargin))
+        : ConfigStore.resolveAlongAxisPosition(barWindow.islandCfg, barWindow.islandConfiguredPosition, parent.width, width, outerFlares.left, outerFlares.right)
+      readonly property real restY: barWindow.islandVertical
+        ? ConfigStore.resolveAlongAxisPosition(barWindow.islandCfg, barWindow.islandConfiguredPosition, parent.height, height, outerFlares.top, outerFlares.bottom)
+        : Math.max(minRestY, Math.min(maxRestY, barWindow.islandPosition === "bottom" ? parent.height - height - barWindow.floatEdgeMargin : barWindow.floatEdgeMargin))
       readonly property real slideExtraMargin: Math.max(outerFlares.left, outerFlares.right, outerFlares.top, outerFlares.bottom)
       readonly property var slideOffset: ConfigStore.resolveSlideOffset(
         barWindow.islandSlideDirection, barWindow.hideProgress,

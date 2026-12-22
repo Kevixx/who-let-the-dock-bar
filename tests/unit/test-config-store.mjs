@@ -705,14 +705,16 @@ test("resolveDragPlacement handles free offsets, magnetic edge/center snaps, and
   assert.equal(topCenter.snapX, "center");
   assert.equal(topCenter.snapY, "start");
   assert.equal(topCenter.offsetTopPercent, 0);
-  assert.equal(topCenter.offsetLeftPercent, 0);
-  assert.equal(topCenter.offsetRightPercent, 0);
+  assert.equal(topCenter.offsetBottomPercent, 100);
+  assert.equal(topCenter.offsetLeftPercent, 50);
+  assert.equal(topCenter.offsetRightPercent, 50);
 
-  // 2. Free placement in bottom-left quadrant updates position="bottom", barAlignment="start", and exact % offsets.
+  // 2. Free placement in bottom-left quadrant updates position="bottom", barAlignment="start",
+  // and screen-relative complementary % offsets (Top+Bottom=100, Left+Right=100) that round-trip to the exact pixel.
   const freeBL = ConfigStore.resolveDragPlacement({
     ...base,
-    pointerX: 700, // rawX = 300 -> 300/1920 = 15.63%
-    pointerY: 820  // rawY = 800 -> bottom margin = 1080 - 840 = 240 -> 240/1080 = 22.22%
+    pointerX: 700, // rawX = 300 -> 300 / 1920 = 15.63%
+    pointerY: 820  // rawY = 800 -> bottom margin = 240 / 1080 = 22.22%
   });
   assert.equal(freeBL.vertical, false);
   assert.equal(freeBL.position, "bottom");
@@ -720,9 +722,17 @@ test("resolveDragPlacement handles free offsets, magnetic edge/center snaps, and
   assert.equal(freeBL.snapX, "");
   assert.equal(freeBL.snapY, "");
   assert.equal(freeBL.offsetLeftPercent, 15.63);
+  assert.equal(freeBL.offsetRightPercent, 84.37);
   assert.equal(freeBL.offsetBottomPercent, 22.22);
-  assert.equal(freeBL.offsetTopPercent, 0);
-  assert.equal(freeBL.offsetRightPercent, 0);
+  assert.equal(freeBL.offsetTopPercent, 77.78);
+  assert.equal(
+    Math.round(ConfigStore.resolveAlongAxisPosition(freeBL, freeBL.position, 1920, 800, 0, 0)),
+    300
+  );
+  assert.equal(
+    1080 - 40 - ConfigStore.resolveFloatEdgeMarginPx(freeBL, freeBL.position, 1920, 1080, 40),
+    800
+  );
 
   // 3. Placement just outside the 12px snap threshold stays free without snapping.
   const nearEdgeFree = ConfigStore.resolveDragPlacement({
@@ -1645,4 +1655,345 @@ test("parseJsonResult reports sanitization diagnostics for manipulated JSON with
   assert.equal(manipulated.config.islands.length, 1);
   assert.equal(manipulated.config.islands[0].position, "top");
   assert.equal(manipulated.config.islands[0].offsetTopPercent, 100);
+});
+
+test("interchangeable complementary offsets keep Top+Bottom=100% and Left+Right=100% and align islands of different lengths identically", () => {
+  // 1. Editing Left=40 sets Right=60 (and vice versa) without overriding barAlignment.
+  assert.deepEqual(ConfigStore.buildComplementaryOffsetPatch("left", 40), { offsetLeftPercent: 40, offsetRightPercent: 60 });
+  assert.deepEqual(ConfigStore.buildComplementaryOffsetPatch("right", 60), { offsetRightPercent: 60, offsetLeftPercent: 40 });
+  assert.deepEqual(ConfigStore.buildComplementaryOffsetPatch("top", 25.25), { offsetTopPercent: 25.25, offsetBottomPercent: 74.75 });
+  assert.deepEqual(ConfigStore.buildComplementaryOffsetPatch("bottom", 15), { offsetBottomPercent: 15, offsetTopPercent: 85 });
+
+  // 2. Different-length Left island (260px) and Right island (60px) on a 1080p screen
+  // MUST align pixel-identically at the same percentage regardless of length:
+  //   - barAlignment="end" (Bottom) at Bottom=15% / Top=85% -> BOTH bottom edges at y=918px (162px from bottom)
+  const botAligned = ConfigStore.withPatch(ConfigStore.defaults(), {
+    barAlignment: "end",
+    offsetTopPercent: 85,
+    offsetBottomPercent: 15
+  });
+  const leftIslYEnd = ConfigStore.resolveAlongAxisPosition(botAligned, "left", 1080, 260, 0, 0);
+  const rightIslYEnd = ConfigStore.resolveAlongAxisPosition(botAligned, "right", 1080, 60, 0, 0);
+  assert.equal(Math.round(leftIslYEnd + 260), 918);
+  assert.equal(Math.round(rightIslYEnd + 60), 918);
+
+  //   - barAlignment="center" (Center) at Bottom=15% / Top=85% -> BOTH centers at y=918px
+  const centerAligned = ConfigStore.withPatch(ConfigStore.defaults(), {
+    barAlignment: "center",
+    offsetTopPercent: 85,
+    offsetBottomPercent: 15
+  });
+  const leftIslYMid = ConfigStore.resolveAlongAxisPosition(centerAligned, "left", 1080, 260, 0, 0);
+  const rightIslYMid = ConfigStore.resolveAlongAxisPosition(centerAligned, "right", 1080, 60, 0, 0);
+  assert.equal(Math.round(leftIslYMid + 130), 918);
+  assert.equal(Math.round(rightIslYMid + 30), 918);
+
+  //   - barAlignment="start" (Top) at Top=15% / Bottom=85% -> BOTH top edges at y=162px
+  const topAligned = ConfigStore.withPatch(ConfigStore.defaults(), {
+    barAlignment: "start",
+    offsetTopPercent: 15,
+    offsetBottomPercent: 85
+  });
+  const leftIslYTop = ConfigStore.resolveAlongAxisPosition(topAligned, "left", 1080, 260, 0, 0);
+  const rightIslYTop = ConfigStore.resolveAlongAxisPosition(topAligned, "right", 1080, 60, 0, 0);
+  assert.equal(Math.round(leftIslYTop), 162);
+  assert.equal(Math.round(rightIslYTop), 162);
+
+  // 3. Complementary Left=40/Right=60 NEVER crushes maxPillLength and positions at exact screen %.
+  const horizCfg = ConfigStore.withPatch(ConfigStore.defaults(), {
+    barAlignment: "center",
+    offsetLeftPercent: 40,
+    offsetRightPercent: 60,
+    offsetTopPercent: 30,
+    offsetBottomPercent: 70
+  });
+  assert.equal(ConfigStore.resolveMaxPillLength(horizCfg, "bottom", 1920, 0, 0, 40), 1920);
+  // Center anchor at 40% of 1920 = 768px -> 600px pill sits at x=468..1068 (center = 768px).
+  assert.equal(Math.round(ConfigStore.resolveAlongAxisPosition(horizCfg, "bottom", 1920, 600, 0, 0) + 300), 768);
+
+  const centeredCfg = ConfigStore.withPatch(ConfigStore.defaults(), {
+    barAlignment: "center",
+    offsetLeftPercent: 50,
+    offsetRightPercent: 50
+  });
+  assert.equal(Math.round(ConfigStore.resolveAlongAxisPosition(centeredCfg, "bottom", 1920, 600, 0, 0)), 660);
+
+  // 4. Legacy non-complementary configs display accurately in resolveComplementaryOffsets without shifting live layout.
+  const legacyBottomCenter = ConfigStore.normalize({
+    barAlignment: "center",
+    offsetTopPercent: 0,
+    offsetBottomPercent: 0,
+    offsetLeftPercent: 0,
+    offsetRightPercent: 0
+  });
+  assert.deepEqual(ConfigStore.resolveComplementaryOffsets(legacyBottomCenter, "bottom"), {
+    top: 100,
+    bottom: 0,
+    left: 50,
+    right: 50
+  });
+
+  const legacyRightEnd = ConfigStore.normalize({
+    barAlignment: "end",
+    offsetTopPercent: 49.36,
+    offsetBottomPercent: 15.17,
+    offsetLeftPercent: 0,
+    offsetRightPercent: 0
+  });
+  assert.deepEqual(ConfigStore.resolveComplementaryOffsets(legacyRightEnd, "right"), {
+    top: 84.83,
+    bottom: 15.17,
+    left: 100,
+    right: 0
+  });
+
+  // 5. Alignment and Screen Edge switches emit clean complementary patches.
+  assert.deepEqual(ConfigStore.buildAlignmentPatch("start", "bottom"), {
+    barAlignment: "start",
+    offsetLeftPercent: 0,
+    offsetRightPercent: 100
+  });
+  assert.deepEqual(ConfigStore.buildAlignmentPatch("center", "left"), {
+    barAlignment: "center",
+    offsetTopPercent: 50,
+    offsetBottomPercent: 50
+  });
+  assert.deepEqual(ConfigStore.buildEdgeSwitchPatch(legacyBottomCenter, "bottom", "top"), {
+    position: "top",
+    crossAlignment: "auto",
+    offsetTopPercent: 0,
+    offsetBottomPercent: 100
+  });
+  assert.deepEqual(ConfigStore.buildEdgeSwitchPatch(legacyBottomCenter, "bottom", "left"), {
+    position: "left",
+    crossAlignment: "auto",
+    offsetLeftPercent: 0,
+    offsetRightPercent: 100,
+    offsetTopPercent: 50,
+    offsetBottomPercent: 50
+  });
+
+  // 6. 2D Anchor Point (Horizontal: Left/Center/Right + Vertical: Top/Center/Bottom)
+  // preserves existing % offsets instead of resetting them, aligns cross-axis bars of
+  // different thicknesses to the exact same centerline, and handles mixed-orientation
+  // All Islands updates accurately.
+  assert.deepEqual(ConfigStore.resolveAnchorAxes({ barAlignment: "center", crossAlignment: "auto" }, "bottom"), {
+    horizontal: "center",
+    vertical: "end"
+  });
+  assert.deepEqual(ConfigStore.resolveAnchorAxes({ barAlignment: "end", crossAlignment: "auto" }, "left"), {
+    horizontal: "start",
+    vertical: "end"
+  });
+
+  // Switching vertical anchor on Island 2 (right edge, Bottom=15% / Top=85%) to Center
+  // preserves 85% / 15% cleanly so its center aligns at 15% from bottom!
+  let multi = ConfigStore.withPatch(ConfigStore.defaults(), {
+    barAlignment: "center",
+    offsetTopPercent: 100,
+    offsetBottomPercent: 0,
+    offsetLeftPercent: 50,
+    offsetRightPercent: 50
+  });
+  const c2 = ConfigStore.createIsland(multi, "bottom");
+  multi = ConfigStore.updateIsland(c2.cfg, c2.island.id, {
+    position: "right",
+    barAlignment: "end",
+    offsetTopPercent: 85,
+    offsetBottomPercent: 15,
+    offsetLeftPercent: 100,
+    offsetRightPercent: 0
+  });
+  const c3 = ConfigStore.createIsland(multi, "bottom");
+  multi = ConfigStore.updateIsland(c3.cfg, c3.island.id, {
+    position: "left",
+    barAlignment: "end",
+    offsetTopPercent: 85,
+    offsetBottomPercent: 15,
+    offsetLeftPercent: 0,
+    offsetRightPercent: 100
+  });
+
+  // Update Vertical Anchor -> Center on ALL islands: horizontal Main sets crossAlignment="center",
+  // while vertical Island 2 & Island 3 set barAlignment="center" — and ALL keep their exact offsets!
+  const allVertCenter = ConfigStore.updateIslandAnchor(multi, "all", "vertical", "center", "bottom");
+  assert.equal(allVertCenter.crossAlignment, "center");
+  assert.equal(allVertCenter.barAlignment, "center");
+  assert.equal(allVertCenter.offsetBottomPercent, 0);
+  const isl2Centered = ConfigStore.findIsland(allVertCenter, c2.island.id);
+  const isl3Centered = ConfigStore.findIsland(allVertCenter, c3.island.id);
+  assert.equal(isl2Centered.barAlignment, "center");
+  assert.equal(isl2Centered.offsetBottomPercent, 15);
+  assert.equal(isl2Centered.offsetTopPercent, 85);
+  assert.equal(isl3Centered.barAlignment, "center");
+  assert.equal(isl3Centered.offsetBottomPercent, 15);
+  assert.equal(isl3Centered.offsetTopPercent, 85);
+
+  // Cross-axis center anchor aligns two horizontal bars of different heights (40px vs 60px)
+  // at Top=20% / Bottom=80% on a 1080p screen to the EXACT same centerline (y = 216px)!
+  const crossCenterCfg = ConfigStore.withPatch(ConfigStore.defaults(), {
+    crossAlignment: "center",
+    offsetTopPercent: 20,
+    offsetBottomPercent: 80
+  });
+  const top40 = ConfigStore.resolveFloatEdgeMarginPx(crossCenterCfg, "top", 1920, 1080, 40);
+  const bot60 = ConfigStore.resolveFloatEdgeMarginPx(crossCenterCfg, "bottom", 1920, 1080, 60);
+  assert.equal(top40 + 20, 216);               // 40px top bar center = 216px
+  assert.equal((1080 - 60 - bot60) + 30, 216); // 60px bottom bar center = 216px
+
+  // 9-point matrix atomic update (e.g., point #8: Bottom · Center -> h="center", v="end")
+  const pt8 = ConfigStore.updateIslandAnchorPoint(multi, c2.island.id, "center", "end", "bottom");
+  const pt8Isl = ConfigStore.findIsland(pt8, c2.island.id);
+  assert.deepEqual(ConfigStore.resolveAnchorAxes(pt8Isl, pt8Isl.position), {
+    horizontal: "center",
+    vertical: "end"
+  });
+  assert.equal(pt8Isl.offsetBottomPercent, 15);
+  assert.equal(pt8Isl.offsetTopPercent, 85);
+});
+
+test("multi-island selection state machine and target matching", () => {
+  const singleCfg = ConfigStore.defaults();
+  assert.deepEqual(ConfigStore.allIslandIds(singleCfg), ["main"]);
+  assert.deepEqual(ConfigStore.toggleSelectionTarget(singleCfg, [], "main"), ["main"]);
+  assert.deepEqual(ConfigStore.toggleSelectionTarget(singleCfg, ["main"], "main"), []);
+
+  // 2-island config: selecting Main + Island 2 collapses cleanly to All Islands ([]).
+  const twoCfg = ConfigStore.createIsland(singleCfg, "bottom").cfg;
+  assert.deepEqual(ConfigStore.allIslandIds(twoCfg), ["main", "island-2"]);
+  assert.deepEqual(ConfigStore.toggleSelectionTarget(twoCfg, [], "island-2"), ["island-2"]);
+  assert.deepEqual(ConfigStore.toggleSelectionTarget(twoCfg, ["island-2"], "main"), []);
+
+  // 3-island config (Main, Island 2, Island 3): build & modify subset cleanly.
+  const threeCfg = ConfigStore.createIsland(twoCfg, "bottom").cfg;
+  assert.deepEqual(ConfigStore.allIslandIds(threeCfg), ["main", "island-2", "island-3"]);
+  assert.deepEqual(ConfigStore.normalizeTargetIds(threeCfg, ["island-3", "all", "island-2", "bogus", "island-2"]), [
+    "island-2",
+    "island-3"
+  ]);
+  assert.deepEqual(ConfigStore.normalizeTargetIds(threeCfg, "island-3"), ["island-3"]);
+
+  // Build subset: [] -> [island-2] -> [island-2, island-3] -> remove island-2 -> [island-3] -> []
+  let sel = ConfigStore.toggleSelectionTarget(threeCfg, [], "island-2");
+  assert.deepEqual(sel, ["island-2"]);
+  sel = ConfigStore.toggleSelectionTarget(threeCfg, sel, "island-3");
+  assert.deepEqual(sel, ["island-2", "island-3"]);
+  // Adding the last remaining island ("main") collapses to All Islands ([]).
+  assert.deepEqual(ConfigStore.toggleSelectionTarget(threeCfg, sel, "main"), []);
+  // Clicking "all" always resets to [].
+  assert.deepEqual(ConfigStore.toggleSelectionTarget(threeCfg, sel, "all"), []);
+  // Unknown island ID leaves selection intact.
+  assert.deepEqual(ConfigStore.toggleSelectionTarget(threeCfg, sel, "island-99"), ["island-2", "island-3"]);
+  // Removing one keeps the remaining island; removing the last returns to All Islands ([]).
+  sel = ConfigStore.toggleSelectionTarget(threeCfg, sel, "island-2");
+  assert.deepEqual(sel, ["island-3"]);
+  sel = ConfigStore.toggleSelectionTarget(threeCfg, sel, "island-3");
+  assert.deepEqual(sel, []);
+
+  // Multi-target IPC spec matcher for live highlight & preview.
+  assert.equal(ConfigStore.matchesIslandTarget("", "main"), false);
+  assert.equal(ConfigStore.matchesIslandTarget("all", "island-2"), true);
+  assert.equal(ConfigStore.matchesIslandTarget("island-2", "island-2"), true);
+  assert.equal(ConfigStore.matchesIslandTarget("island-2", "island-3"), false);
+  assert.equal(ConfigStore.matchesIslandTarget("island-2,island-3", "island-2"), true);
+  assert.equal(ConfigStore.matchesIslandTarget("island-2,island-3", "island-3"), true);
+  assert.equal(ConfigStore.matchesIslandTarget("island-2,island-3", "main"), false);
+  assert.equal(ConfigStore.matchesIslandTarget("main, island-3", "main"), true);
+});
+
+test("multi-island batch mutations update only selected islands and preserve unselected islands", () => {
+  let cfg = ConfigStore.withPatch(ConfigStore.defaults(), {
+    backgroundColor: "#111111",
+    offsetTopPercent: 99,
+    offsetBottomPercent: 1,
+    mainDisplays: ["eDP-2"],
+    mainStyle: { borderStyle: "solid", borderColor: "#FF0000" }
+  });
+  const c2 = ConfigStore.createIsland(cfg, "bottom");
+  cfg = ConfigStore.updateIsland(c2.cfg, c2.island.id, {
+    name: "Left Rail",
+    position: "left",
+    barAlignment: "end",
+    offsetTopPercent: 85,
+    offsetBottomPercent: 15,
+    offsetLeftPercent: 0,
+    offsetRightPercent: 100,
+    widgets: ["omarchy.clock"]
+  });
+  const c3 = ConfigStore.createIsland(cfg, "bottom");
+  cfg = ConfigStore.updateIsland(c3.cfg, c3.island.id, {
+    name: "Right Rail",
+    position: "right",
+    barAlignment: "end",
+    offsetTopPercent: 80,
+    offsetBottomPercent: 20,
+    offsetLeftPercent: 100,
+    offsetRightPercent: 0,
+    widgets: ["omarchy.battery"]
+  });
+  const subset = [c2.island.id, c3.island.id];
+
+  // 1. patchIslandsStyle touches only Island 2 + Island 3; Main and global base stay untouched.
+  let next = ConfigStore.patchIslandsStyle(cfg, subset, { backgroundColor: "#223344", heightPercent: 4.5 });
+  assert.equal(next.backgroundColor, "#111111");
+  assert.equal(next.mainStyle.borderStyle, "solid");
+  assert.equal(next.mainStyle.backgroundColor, undefined);
+  assert.equal(ConfigStore.resolveIslandConfig(next, c2.island.id, "bottom").backgroundColor, "#223344");
+  assert.equal(ConfigStore.resolveIslandConfig(next, c3.island.id, "bottom").backgroundColor, "#223344");
+  assert.equal(ConfigStore.resolveIslandConfig(next, c2.island.id, "bottom").heightPercent, 4.5);
+  assert.equal(ConfigStore.resolveIslandConfig(next, c3.island.id, "bottom").heightPercent, 4.5);
+
+  // 2. updateIslands applies offsets/visibility/displays to subset, ignores name/widgets on multi-select, leaves Main untouched.
+  next = ConfigStore.updateIslands(next, subset, {
+    name: "Should Be Ignored",
+    widgets: [],
+    offsetTopPercent: 85,
+    offsetBottomPercent: 15,
+    visibilityOverride: "hover",
+    displays: ["IPAD-1"]
+  });
+  assert.equal(next.mainVisibilityOverride, "inherit");
+  assert.deepEqual(next.mainDisplays, ["eDP-2"]);
+  assert.equal(next.offsetBottomPercent, 1);
+  const u2 = ConfigStore.findIsland(next, c2.island.id);
+  const u3 = ConfigStore.findIsland(next, c3.island.id);
+  assert.equal(u2.name, "Left Rail");
+  assert.equal(u3.name, "Right Rail");
+  assert.deepEqual(u2.widgets, ["omarchy.clock"]);
+  assert.deepEqual(u3.widgets, ["omarchy.battery"]);
+  assert.equal(u2.visibilityOverride, "hover");
+  assert.equal(u3.visibilityOverride, "hover");
+  assert.deepEqual(u2.displays, ["IPAD-1"]);
+  assert.deepEqual(u3.displays, ["IPAD-1"]);
+  assert.equal(u2.offsetBottomPercent, 15);
+  assert.equal(u3.offsetBottomPercent, 15);
+
+  // 3. updateIslandsAnchorPoint aligns a mixed horizontal (Main) + vertical (Island 2) subset cleanly without touching Island 3.
+  const mixed = ConfigStore.updateIslandsAnchorPoint(next, ["main", c2.island.id], "center", "center", "bottom");
+  assert.equal(mixed.barAlignment, "center");
+  assert.equal(mixed.crossAlignment, "center");
+  const m2 = ConfigStore.findIsland(mixed, c2.island.id);
+  const m3 = ConfigStore.findIsland(mixed, c3.island.id);
+  assert.equal(m2.barAlignment, "center");
+  assert.equal(m2.crossAlignment, "center");
+  assert.equal(m2.offsetBottomPercent, 15);
+  assert.equal(m3.barAlignment, "end"); // untouched!
+
+  // 4. switchIslandsEdge moves only the selected subset to "top" using each island's own offsets.
+  const moved = ConfigStore.switchIslandsEdge(next, subset, "top", "bottom");
+  assert.equal(ConfigStore.findIsland(moved, c2.island.id).position, "top");
+  assert.equal(ConfigStore.findIsland(moved, c3.island.id).position, "top");
+  assert.equal(moved.offsetBottomPercent, 1); // Main untouched!
+
+  // 5. copyStyleToIslands copies Main's style onto both Island 2 & Island 3; Main stays intact.
+  const copied = ConfigStore.copyStyleToIslands(next, "main", subset, "bottom");
+  assert.equal(ConfigStore.resolveIslandConfig(copied, c2.island.id, "bottom").borderStyle, "solid");
+  assert.equal(ConfigStore.resolveIslandConfig(copied, c3.island.id, "bottom").borderColor, "#FF0000");
+  assert.equal(ConfigStore.resolveIslandConfig(copied, "main", "bottom").borderColor, "#FF0000");
+
+  // 6. resetIslandsStyle clears only the selected subset's style overrides; Main keeps its custom border.
+  const reset = ConfigStore.resetIslandsStyle(copied, subset);
+  assert.deepEqual(ConfigStore.findIsland(reset, c2.island.id).style, {});
+  assert.deepEqual(ConfigStore.findIsland(reset, c3.island.id).style, {});
+  assert.equal(reset.mainStyle.borderStyle, "solid");
 });

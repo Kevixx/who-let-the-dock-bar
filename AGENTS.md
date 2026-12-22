@@ -27,6 +27,7 @@ io.github.kevixx.who-let-the-dock-bar/
 ├── SettingsPanel.qml          # Entry point (panel): live visual customization & shortcut UI
 ├── BarWidget.qml              # Entry point (bar-widget): draggable settings trigger icon
 ├── components/                # Focused, reusable QML UI sub-components
+│   ├── AnchorMatrixPicker.qml # Photoshop-style 9-point (3x3 radio) box anchor selector
 │   ├── BarAppGrid.qml         # Searchable Apps grid overlay with drag-into-bar pinning
 │   ├── BarBorderOverlay.qml   # Solid, dashed, dotted, double & glow 4-corner pill borders
 │   ├── BarSearchOverlay.qml   # Multifunctional search launcher (apps, Omarchy settings, math, terminal, web)

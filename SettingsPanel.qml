@@ -66,8 +66,10 @@ Item {
     || (bindingsLoadState === "loaded" && bindingsInspection && !bindingsInspection.ok)
   onConfigLoadFailedChanged: if (!configLoadFailed) confirmingConfigBannerReset = false
   property string activeSection: "styling"
-  property string selectedIslandId: "all"
+  property var selectedIslandIds: []
   property string pendingSelectedIsland: ""
+  property bool lastPressWasCtrl: false
+  property bool ctrlKeyHeld: false
   property var shellLayoutWidgets: []
   property string detectedShortcut: ""
   property bool defaultShortcutActive: true
@@ -104,14 +106,16 @@ Item {
     || (defaultShortcutActive ? ShortcutHelper.DEFAULT_SHORTCUT : "")
   readonly property string activeDetectedShortcut: editingAll
     ? detectedShortcut
-    : String((detectedIslandShortcuts && detectedIslandShortcuts[selectedIslandId]) || "")
+    : (editingSingle ? String((detectedIslandShortcuts && detectedIslandShortcuts[selectedIslandId]) || "") : "")
   readonly property var activeShortcutPresets: editingAll ? ShortcutHelper.PRESETS : ShortcutHelper.ISLAND_PRESETS
-  readonly property var shortcutConflictInfo: root.liveConflictFor(
-    root.selectedIslandId,
-    root.shortcutDraft,
-    root.editingAll ? "" : (root.activeCfg.islandName || strings.t("islandMain")),
-    root.liveHyprBinds
-  )
+  readonly property var shortcutConflictInfo: editingMulti
+    ? null
+    : root.liveConflictFor(
+        root.selectedIslandId,
+        root.shortcutDraft,
+        root.editingAll ? "" : (root.activeCfg.islandName || strings.t("islandMain")),
+        root.liveHyprBinds
+      )
   readonly property string shortcutConflictOwner: shortcutConflictInfo ? shortcutConflictInfo.summary : ""
   readonly property var searchShortcutConflictInfo: root.liveConflictFor(
     "search",
@@ -128,13 +132,15 @@ Item {
   )
   readonly property string desktopAppsShortcutConflictOwner: desktopAppsShortcutConflictInfo ? desktopAppsShortcutConflictInfo.summary : ""
 
-  onSelectedIslandIdChanged: {
+  onSelectedIslandIdsChanged: {
     root.recordingShortcut = false
     root.recordingSearchShortcut = false
     root.recordingDesktopAppsShortcut = false
     root.shortcutStatus = ""
     root.shortcutStatusError = false
-    root.shortcutDraft = root.activeDetectedShortcut || (root.editingAll ? (root.effectiveGlobalShortcut || ShortcutHelper.DEFAULT_SHORTCUT) : "")
+    root.shortcutDraft = root.editingMulti
+      ? ""
+      : (root.activeDetectedShortcut || (root.editingAll ? (root.effectiveGlobalShortcut || ShortcutHelper.DEFAULT_SHORTCUT) : ""))
   }
 
   readonly property string home: Quickshell.env("HOME")
@@ -157,29 +163,121 @@ Item {
   readonly property string barPosition: root.shell && root.shell.bar ? String(root.shell.bar.position || "bottom") : "bottom"
   readonly property bool barVertical: barPosition === "left" || barPosition === "right"
   readonly property bool hasExtraIslands: Array.isArray(root.cfg.islands) && root.cfg.islands.length > 0
-  readonly property bool editingAll: selectedIslandId === "all"
-  readonly property bool editingMain: selectedIslandId === "main"
-  readonly property bool editingExtraIsland: !editingAll && !editingMain
+  readonly property bool editingAll: !Array.isArray(selectedIslandIds) || selectedIslandIds.length === 0
+  readonly property bool editingMulti: Array.isArray(selectedIslandIds) && selectedIslandIds.length > 1
+  readonly property bool editingSingle: Array.isArray(selectedIslandIds) && selectedIslandIds.length === 1
+  readonly property string selectedIslandId: editingAll ? "all" : String(selectedIslandIds[0] || "all")
+  readonly property bool editingMain: editingSingle && selectedIslandId === "main"
+  readonly property bool editingExtraIsland: editingSingle && selectedIslandId !== "main"
+  readonly property bool editingIncludesMain: editingAll
+    || (Array.isArray(selectedIslandIds) && selectedIslandIds.indexOf("main") !== -1)
+  readonly property string selectedScopeTargetSpec: editingAll ? "all" : selectedIslandIds.join(",")
+  readonly property var selectedTargetIdsForCompare: editingAll
+    ? ConfigStore.allIslandIds(root.cfg)
+    : selectedIslandIds
   readonly property var activeCfg: editingAll ? root.cfg : ConfigStore.resolveIslandConfig(root.cfg, selectedIslandId, barPosition)
-  readonly property string activeBarPosition: editingExtraIsland ? String(activeCfg.position || "top") : barPosition
+  readonly property string activeBarPosition: (!editingAll && selectedIslandId !== "main")
+    ? String(activeCfg.position || "top")
+    : barPosition
   readonly property bool activeBarVertical: activeBarPosition === "left" || activeBarPosition === "right"
   readonly property string activeEffectiveVisibilityMode: editingAll
     ? String(root.cfg.visibilityMode || "manual")
     : String(activeCfg.effectiveVisibilityMode || root.cfg.visibilityMode || "manual")
-  readonly property bool activeHasCustomAutoHideDelay: !editingAll && !!(activeCfg.overriddenKeys && activeCfg.overriddenKeys.autoHideDelay)
+  readonly property bool selectedAnyTimedOrHover: {
+    if (!editingMulti) {
+      return activeEffectiveVisibilityMode === "hover" || activeEffectiveVisibilityMode === "timed"
+    }
+    for (let i = 0; i < selectedIslandIds.length; i++) {
+      const r = ConfigStore.resolveIslandConfig(root.cfg, selectedIslandIds[i], barPosition)
+      const eff = String(r.effectiveVisibilityMode || root.cfg.visibilityMode || "manual")
+      if (eff === "hover" || eff === "timed") return true
+    }
+    return false
+  }
+  readonly property bool activeHasCustomAutoHideDelay: {
+    if (editingAll) return false
+    if (editingSingle) return !!(activeCfg.overriddenKeys && activeCfg.overriddenKeys.autoHideDelay)
+    for (let i = 0; i < selectedIslandIds.length; i++) {
+      const r = ConfigStore.resolveIslandConfig(root.cfg, selectedIslandIds[i], barPosition)
+      if (r.overriddenKeys && r.overriddenKeys.autoHideDelay) return true
+    }
+    return false
+  }
+  readonly property bool selectedPositionsMixed: {
+    const ids = selectedTargetIdsForCompare
+    if (!Array.isArray(ids) || ids.length < 2) return false
+    let firstPos = ""
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i]
+      let pos = barPosition
+      if (id !== "main") {
+        const isl = ConfigStore.findIsland(root.cfg, id)
+        pos = isl ? String(isl.position || "top") : barPosition
+      }
+      if (i === 0) firstPos = pos
+      else if (pos !== firstPos) return true
+    }
+    return false
+  }
+  readonly property bool selectedVisibilityMixed: {
+    if (!editingMulti) return false
+    let firstVis = ""
+    for (let i = 0; i < selectedIslandIds.length; i++) {
+      const r = ConfigStore.resolveIslandConfig(root.cfg, selectedIslandIds[i], barPosition)
+      const v = String(r.visibilityOverride || "inherit")
+      if (i === 0) firstVis = v
+      else if (v !== firstVis) return true
+    }
+    return false
+  }
+  readonly property bool selectedHasAnyStyleOverrides: {
+    if (editingAll) return false
+    for (let i = 0; i < selectedIslandIds.length; i++) {
+      const r = ConfigStore.resolveIslandConfig(root.cfg, selectedIslandIds[i], barPosition)
+      if ((r.overrideCount || 0) > 0) return true
+    }
+    return false
+  }
+  readonly property int selectedOverrideIslandCount: {
+    if (editingAll) return 0
+    let cnt = 0
+    for (let i = 0; i < selectedIslandIds.length; i++) {
+      const r = ConfigStore.resolveIslandConfig(root.cfg, selectedIslandIds[i], barPosition)
+      const hasVis = String(r.visibilityOverride || "inherit") !== "inherit"
+      if ((r.overrideCount || 0) > 0 || hasVis) cnt++
+    }
+    return cnt
+  }
+  readonly property string selectedScopeSummary: {
+    if (editingAll) return strings.t("scopeBadgeAll")
+    if (editingSingle) return root.islandDisplayName(selectedIslandId)
+    if (selectedIslandIds.length === 2) {
+      return root.islandDisplayName(selectedIslandIds[0]) + " + " + root.islandDisplayName(selectedIslandIds[1])
+    }
+    return strings.t("islandScopeCount").arg(selectedIslandIds.length)
+  }
+  readonly property string selectedScopeFullNames: {
+    if (editingAll) return strings.t("islandAll")
+    const names = []
+    for (let i = 0; i < selectedIslandIds.length; i++) {
+      names.push(root.islandDisplayName(selectedIslandIds[i]))
+    }
+    return names.join(", ")
+  }
   readonly property int mainOverrideCount: (root.cfg && root.cfg.mainStyle ? Object.keys(root.cfg.mainStyle).length : 0)
     + (root.cfg && root.cfg.mainVisibilityOverride && root.cfg.mainVisibilityOverride !== "inherit" ? 1 : 0)
   readonly property var copyStyleSources: {
     if (editingAll) return []
     const out = []
     const mainStyleCount = root.cfg && root.cfg.mainStyle ? Object.keys(root.cfg.mainStyle).length : 0
-    if (selectedIslandId !== "main" && mainStyleCount > 0) {
+    if ((editingMulti || selectedIslandId !== "main") && mainStyleCount > 0) {
       out.push({ id: "main", name: root.cfg.mainName || strings.t("islandMain") })
     }
     const list = Array.isArray(root.cfg.islands) ? root.cfg.islands : []
     for (let i = 0; i < list.length; i++) {
       const isl = list[i]
-      if (!isl || isl.id === selectedIslandId) continue
+      if (!isl) continue
+      if (!editingMulti && isl.id === selectedIslandId) continue
       const cnt = isl.style ? Object.keys(isl.style).length : 0
       if (cnt > 0) out.push({ id: isl.id, name: isl.name })
     }
@@ -202,20 +300,23 @@ Item {
     return out
   }
   readonly property string primaryScreenName: ConfigStore.resolvePrimaryScreenName(connectedScreenList)
-  readonly property bool allIslandsDisplaysMixed: {
-    if (!editingAll || !hasExtraIslands) return false
-    const baseDisplays = root.cfg.mainDisplays || []
-    const list = root.cfg.islands || []
-    for (let i = 0; i < list.length; i++) {
-      if (!ConfigStore.displaysEqual(baseDisplays, list[i].displays || [])) return true
+  readonly property bool selectedDisplaysMixed: {
+    const ids = selectedTargetIdsForCompare
+    if (!Array.isArray(ids) || ids.length < 2) return false
+    let firstDisplays = null
+    for (let i = 0; i < ids.length; i++) {
+      const r = ConfigStore.resolveIslandConfig(root.cfg, ids[i], barPosition)
+      const d = r.displays || []
+      if (i === 0) firstDisplays = d
+      else if (!ConfigStore.displaysEqual(firstDisplays, d)) return true
     }
     return false
   }
-  readonly property var activeDisplays: editingAll
-    ? (allIslandsDisplaysMixed ? [] : (root.cfg.mainDisplays || []))
-    : (activeCfg.displays || [])
-  readonly property bool activeDisplaysIsAll: !allIslandsDisplaysMixed && activeDisplays.length === 0
-  readonly property bool activeDisplaysIsPrimary: !allIslandsDisplaysMixed
+  readonly property var activeDisplays: selectedDisplaysMixed
+    ? []
+    : (editingAll ? (root.cfg.mainDisplays || []) : (activeCfg.displays || []))
+  readonly property bool activeDisplaysIsAll: !selectedDisplaysMixed && activeDisplays.length === 0
+  readonly property bool activeDisplaysIsPrimary: !selectedDisplaysMixed
     && activeDisplays.length === 1
     && activeDisplays[0] === ConfigStore.PRIMARY_DISPLAY_TOKEN
   readonly property var displayPickerEntries: {
@@ -288,7 +389,7 @@ Item {
   readonly property var refScreen: {
     const list = Quickshell.screens
     if (!list || list.length === 0) return null
-    const displays = root.allIslandsDisplaysMixed ? [] : root.activeDisplays
+    const displays = root.selectedDisplaysMixed ? [] : root.activeDisplays
     for (let i = 0; i < list.length; i++) {
       const s = list[i]
       if (s && s.name && ConfigStore.islandVisibleOnScreen(displays, s.name, root.connectedScreenList)) return s
@@ -299,6 +400,8 @@ Item {
   readonly property real refScreenHeight: refScreen && refScreen.height > 0 ? refScreen.height : 1080
   readonly property int resolvedBarThicknessPx: ConfigStore.resolveThicknessPx(root.activeCfg, refScreenWidth, refScreenHeight, Style.space(18))
   readonly property string effectiveBarPosition: ConfigStore.resolveAnchoredEdge(root.activeCfg, activeBarPosition, refScreenWidth, refScreenHeight, resolvedBarThicknessPx).edge
+  readonly property var activeOffsets: ConfigStore.resolveComplementaryOffsets(root.activeCfg, root.activeBarPosition)
+  readonly property var activeAnchors: ConfigStore.resolveAnchorAxes(root.activeCfg, root.activeBarPosition)
   readonly property int resolvedSectionGapPx: ConfigStore.resolveSectionGapPx(root.activeCfg, resolvedBarThicknessPx)
   readonly property int resolvedEndPaddingPx: ConfigStore.resolveEndPaddingPx(root.activeCfg, resolvedBarThicknessPx)
   readonly property int resolvedBorderWidthPx: ConfigStore.resolveBorderWidthPx(root.activeCfg, resolvedBarThicknessPx)
@@ -346,18 +449,67 @@ Item {
     id: browserProbe
   }
 
+  function islandDisplayName(islandId) {
+    const id = String(islandId || "main")
+    if (id === "main") return root.cfg.mainName || strings.t("islandMain")
+    const isl = ConfigStore.findIsland(root.cfg, id)
+    return isl ? isl.name : id
+  }
+
+  function isIslandPillSelected(islandId) {
+    const id = String(islandId || "all")
+    if (id === "all") return root.editingAll
+    return !root.editingAll && root.selectedIslandIds.indexOf(id) !== -1
+  }
+
+  function selectSingleScope(islandId) {
+    const id = String(islandId || "all")
+    if (id === "all") {
+      root.selectedIslandIds = []
+      return
+    }
+    root.selectedIslandIds = ConfigStore.normalizeTargetIds(root.cfg, [id])
+  }
+
+  function toggleMultiScope(islandId) {
+    const id = String(islandId || "all")
+    const next = ConfigStore.toggleSelectionTarget(root.cfg, root.selectedIslandIds, id)
+    root.selectedIslandIds = next
+    if (root.hoveredIslandPillId === id) {
+      const previewTarget = next.length > 1 ? next.join(",") : (next.length === 1 ? next[0] : "all")
+      root.flushIslandHighlight(previewTarget)
+    }
+  }
+
+  function clickIslandPill(islandId) {
+    const useMulti = root.lastPressWasCtrl || root.ctrlKeyHeld
+    root.lastPressWasCtrl = false
+    if (useMulti) {
+      root.toggleMultiScope(islandId)
+    } else {
+      root.selectSingleScope(islandId)
+    }
+  }
+
   function validateSelectedIsland() {
     if (root.pendingSelectedIsland.length > 0) {
       const target = root.pendingSelectedIsland
       root.pendingSelectedIsland = ""
-      if (target === "all" || target === "main" || ConfigStore.findIsland(root.cfg, target)) {
-        root.selectedIslandId = target
+      if (target === "all") {
+        root.selectedIslandIds = []
+        return
+      }
+      const parsed = ConfigStore.normalizeTargetIds(root.cfg, target.split(","))
+      if (parsed.length > 0) {
+        root.selectedIslandIds = parsed
         return
       }
     }
-    if (root.selectedIslandId !== "all" && root.selectedIslandId !== "main"
-        && !ConfigStore.findIsland(root.cfg, root.selectedIslandId)) {
-      root.selectedIslandId = "all"
+    if (root.selectedIslandIds.length > 0) {
+      const valid = ConfigStore.normalizeTargetIds(root.cfg, root.selectedIslandIds)
+      if (valid.length !== root.selectedIslandIds.length) {
+        root.selectedIslandIds = valid
+      }
     }
   }
 
@@ -712,7 +864,7 @@ Item {
       if (insp.ok && insp.hasBlock && insp.validCount > 0) {
         root.lastGoodBindingsState = insp.validEntries
       }
-      if (!root.shortcutDraft) {
+      if (!root.shortcutDraft && !root.editingMulti) {
         root.shortcutDraft = root.activeDetectedShortcut || (root.editingAll ? (root.effectiveGlobalShortcut || ShortcutHelper.DEFAULT_SHORTCUT) : "")
       }
       if (!root.searchShortcutDraft && root.detectedSearchShortcut) {
@@ -762,7 +914,7 @@ Item {
         root.detectedDesktopAppsShortcut = ""
         root.detectedIslandShortcuts = ({})
         root.defaultShortcutActive = true
-        if (!root.shortcutDraft) {
+        if (!root.shortcutDraft && !root.editingMulti) {
           root.shortcutDraft = root.editingAll ? ShortcutHelper.DEFAULT_SHORTCUT : ""
         }
         if (root.pendingShortcutOp) {
@@ -838,7 +990,7 @@ Item {
             )
           }
         } else {
-          if (op.scope === root.selectedIslandId) {
+          if (!root.editingMulti && op.scope === root.selectedIslandId) {
             root.shortcutDraft = op.action === "remove" ? "" : op.combo
           }
           if (!op.silent) {
@@ -1076,7 +1228,7 @@ Item {
     root.confirmingConfigBannerReset = false
     root.cfg = ser.config
     root.configLoaded = true
-    root.selectedIslandId = "all"
+    root.selectedIslandIds = []
     configFile.setText(ser.text)
     root.maybeSyncConfigBackup(ser.text, ser.config)
     root.filesFeedback = strings.t("files.configReset")
@@ -1193,6 +1345,9 @@ Item {
   }
 
   function patchActiveStyle(patch) {
+    if (root.editingMulti) {
+      return root.saveConfig(ConfigStore.patchIslandsStyle(root.cfg, root.selectedIslandIds, patch))
+    }
     return root.saveConfig(ConfigStore.patchIslandStyle(root.cfg, root.selectedIslandId, patch))
   }
 
@@ -1210,15 +1365,45 @@ Item {
 
   function patchActivePlacement(patch) {
     const nextPos = patch && patch.position !== undefined ? String(patch.position) : ""
-    if (!root.saveConfig(ConfigStore.updateIsland(root.cfg, root.selectedIslandId, patch))) return false
-    if (nextPos && (root.editingAll || root.editingMain)) {
+    const nextCfg = root.editingMulti
+      ? ConfigStore.updateIslands(root.cfg, root.selectedIslandIds, patch)
+      : ConfigStore.updateIsland(root.cfg, root.selectedIslandId, patch)
+    if (!root.saveConfig(nextCfg)) return false
+    if (nextPos && root.editingIncludesMain) {
       root.setMainBarPosition(nextPos)
     }
     return true
   }
 
+  function switchActiveEdge(newPosition) {
+    const nextPos = String(newPosition || "")
+    if (!nextPos) return false
+    const nextCfg = root.editingMulti
+      ? ConfigStore.switchIslandsEdge(root.cfg, root.selectedIslandIds, nextPos, root.barPosition)
+      : ConfigStore.switchIslandEdge(root.cfg, root.selectedIslandId, nextPos, root.barPosition)
+    if (!root.saveConfig(nextCfg)) return false
+    if (root.editingIncludesMain) {
+      root.setMainBarPosition(nextPos)
+    }
+    return true
+  }
+
+  function setActiveAnchor(axis, anchorValue) {
+    const nextCfg = root.editingMulti
+      ? ConfigStore.updateIslandsAnchor(root.cfg, root.selectedIslandIds, axis, anchorValue, root.barPosition)
+      : ConfigStore.updateIslandAnchor(root.cfg, root.selectedIslandId, axis, anchorValue, root.barPosition)
+    return root.saveConfig(nextCfg)
+  }
+
+  function setActiveAnchorPoint(horizontalAnchor, verticalAnchor) {
+    const nextCfg = root.editingMulti
+      ? ConfigStore.updateIslandsAnchorPoint(root.cfg, root.selectedIslandIds, horizontalAnchor, verticalAnchor, root.barPosition)
+      : ConfigStore.updateIslandAnchorPoint(root.cfg, root.selectedIslandId, horizontalAnchor, verticalAnchor, root.barPosition)
+    return root.saveConfig(nextCfg)
+  }
+
   function toggleDisplayOnSelectedScope(screenName) {
-    const base = root.allIslandsDisplaysMixed ? [] : root.activeDisplays
+    const base = root.selectedDisplaysMixed ? [] : root.activeDisplays
     const next = ConfigStore.toggleIslandDisplay(base, screenName)
     root.patchActivePlacement({ displays: next })
   }
@@ -1232,7 +1417,7 @@ Item {
     const res = ConfigStore.createIsland(root.cfg, root.barPosition)
     if (!res || !res.island) return
     if (!root.saveConfig(res.cfg)) return
-    root.selectedIslandId = res.island.id
+    root.selectSingleScope(res.island.id)
   }
 
   function deleteSelectedIsland() {
@@ -1241,7 +1426,7 @@ Item {
     const removedId = root.selectedIslandId
     const next = ConfigStore.deleteIsland(root.cfg, removedId)
     if (!root.saveConfig(next)) return
-    root.selectedIslandId = next.islands.length > 0 ? "main" : "all"
+    root.selectSingleScope(next.islands.length > 0 ? "main" : "all")
     if (root.detectedIslandShortcuts && root.detectedIslandShortcuts[removedId]) {
       root.clearIslandShortcut(removedId, true)
     }
@@ -1249,12 +1434,19 @@ Item {
 
   function resetSelectedIslandStyle() {
     if (root.editingAll) return
-    root.saveConfig(ConfigStore.resetIslandStyle(root.cfg, root.selectedIslandId))
+    const nextCfg = root.editingMulti
+      ? ConfigStore.resetIslandsStyle(root.cfg, root.selectedIslandIds)
+      : ConfigStore.resetIslandStyle(root.cfg, root.selectedIslandId)
+    root.saveConfig(nextCfg)
   }
 
   function copyStyleFrom(sourceId) {
-    if (root.editingAll || !sourceId || sourceId === root.selectedIslandId) return
-    root.saveConfig(ConfigStore.copyIslandStyle(root.cfg, sourceId, root.selectedIslandId, root.barPosition))
+    if (root.editingAll || !sourceId) return
+    if (root.editingSingle && sourceId === root.selectedIslandId) return
+    const nextCfg = root.editingMulti
+      ? ConfigStore.copyStyleToIslands(root.cfg, sourceId, root.selectedIslandIds, root.barPosition)
+      : ConfigStore.copyIslandStyle(root.cfg, sourceId, root.selectedIslandId, root.barPosition)
+    root.saveConfig(nextCfg)
   }
 
   function setSelectedIslandVisibility(mode) {
@@ -1262,10 +1454,12 @@ Item {
       root.setVisibilityMode(mode)
       return
     }
-    const saved = root.editingMain
-      ? root.patchConfig({ mainVisibilityOverride: mode })
-      : root.patchActivePlacement({ visibilityOverride: mode })
-    if (saved && (mode === "manual" || mode === "hover")) {
+    const saved = root.editingMulti
+      ? root.patchActivePlacement({ visibilityOverride: mode })
+      : (root.editingMain
+        ? root.patchConfig({ mainVisibilityOverride: mode })
+        : root.patchActivePlacement({ visibilityOverride: mode }))
+    if (saved && (mode === "always" || mode === "manual" || mode === "hover")) {
       Util.execArgv(["omarchy", "toggle", "bar", "off"])
     }
   }
@@ -1283,7 +1477,7 @@ Item {
   }
 
   function toggleWidgetOnSelectedIsland(stableId) {
-    if (root.editingAll || !stableId) return
+    if (!root.editingSingle || !stableId) return
     const owner = ConfigStore.ownerIslandOfWidget(root.cfg, stableId)
     if (root.editingMain) {
       if (owner !== "main") {
@@ -1375,7 +1569,7 @@ Item {
       settingsWidgetSeeded: wasSeeded
     })
     if (!root.saveConfig(next)) return
-    root.selectedIslandId = "all"
+    root.selectedIslandIds = []
     if (wasEnabled && !next.dockEnabled && restoreVis && root.shellDockVisibility === "off") {
       root.shellDockVisibility = restoreVis
       Util.execArgv(["omarchy-dock", "visibility", restoreVis])
@@ -1875,7 +2069,7 @@ Item {
           )
         }
       } else {
-        if (op.scope === root.selectedIslandId) {
+        if (!root.editingMulti && op.scope === root.selectedIslandId) {
           root.shortcutDraft = op.action === "remove" ? "" : op.combo
         }
         if (!op.silent) {
@@ -1956,7 +2150,7 @@ Item {
   }
 
   function applyShortcut(rawCombo) {
-    if (root.applyingShortcut || root.pendingConfirmOp) return
+    if (root.applyingShortcut || root.pendingConfirmOp || root.editingMulti) return
     const clean = ShortcutHelper.sanitizeCombo(rawCombo)
     if (!clean) {
       root.setShortcutStatus(root.selectedIslandId, strings.t("shortcutInvalid"), true)
@@ -1975,6 +2169,7 @@ Item {
 
   function clearIslandShortcut(islandId, silent) {
     if (root.applyingShortcut || root.pendingConfirmOp) return
+    if (!islandId && root.editingMulti) return
     const targetId = String(islandId || root.selectedIslandId)
     if (!targetId || targetId === "all") return
     if (!silent) {
@@ -2091,7 +2286,7 @@ Item {
     root.previewingHide = true
     if (!root.editingAll) {
       root.previewUsedGlobalToggle = false
-      Util.execArgv(["omarchy-shell", ConfigStore.PLUGIN_ID, "previewIsland", root.selectedIslandId])
+      Util.execArgv(["omarchy-shell", ConfigStore.PLUGIN_ID, "previewIsland", root.selectedScopeTargetSpec])
       previewRestoreTimer.restart()
       return
     }
@@ -2130,8 +2325,11 @@ Item {
         const parsed = typeof payloadJson === "string" ? JSON.parse(payloadJson) : payloadJson
         if (parsed && typeof parsed.island === "string" && parsed.island.length > 0) {
           root.pendingSelectedIsland = parsed.island
-          if (parsed.island === "all" || parsed.island === "main" || ConfigStore.findIsland(root.cfg, parsed.island)) {
-            root.selectedIslandId = parsed.island
+          if (parsed.island === "all") {
+            root.selectedIslandIds = []
+          } else {
+            const parsedIds = ConfigStore.normalizeTargetIds(root.cfg, parsed.island.split(","))
+            if (parsedIds.length > 0) root.selectedIslandIds = parsedIds
           }
           if (root.activeSection !== "islands" && root.activeSection !== "styling" && root.activeSection !== "behavior") {
             root.activeSection = "styling"
@@ -2212,6 +2410,8 @@ Item {
     if (opened) browserProbe.refresh()
     else {
       keyScope.cardDragging = false
+      root.lastPressWasCtrl = false
+      root.ctrlKeyHeld = false
       root.clearIslandHighlight()
     }
   }
@@ -2220,6 +2420,8 @@ Item {
   function close() {
     root.clearIslandHighlight()
     root.opened = false
+    root.lastPressWasCtrl = false
+    root.ctrlKeyHeld = false
     root.recordingShortcut = false
     root.recordingSearchShortcut = false
     root.recordingDesktopAppsShortcut = false
@@ -2262,7 +2464,7 @@ Item {
     property bool globalOnly: false
     readonly property string badgeLabel: globalOnly
       ? strings.t("scopeBadgeGlobal")
-      : (root.editingAll ? strings.t("scopeBadgeAll") : (root.activeCfg.islandName || strings.t("islandMain")))
+      : root.selectedScopeSummary
     readonly property bool isIslandScoped: !globalOnly && !root.editingAll
 
     Layout.fillWidth: true
@@ -2280,8 +2482,8 @@ Item {
       implicitHeight: scopeBadgeText.implicitHeight + Style.space(4)
       radius: Math.round(implicitHeight / 2)
       color: scopedHeader.isIslandScoped
-        ? Util.alpha(Commons.Color.accent, 0.16)
-        : Util.alpha(Commons.Color.popups.text, 0.08)
+        ? Util.alpha(Commons.Color.accent, scopeBadgeMouse.containsMouse ? 0.24 : 0.16)
+        : Util.alpha(Commons.Color.popups.text, scopeBadgeMouse.containsMouse ? 0.14 : 0.08)
       border.width: 1
       border.color: scopedHeader.isIslandScoped
         ? Util.alpha(Commons.Color.accent, 0.55)
@@ -2296,6 +2498,16 @@ Item {
         color: scopedHeader.isIslandScoped
           ? Commons.Color.accent
           : Util.alpha(Commons.Color.popups.text, 0.68)
+      }
+
+      MouseArea {
+        id: scopeBadgeMouse
+        anchors.fill: parent
+        enabled: !scopedHeader.globalOnly
+        hoverEnabled: true
+        onWheel: function(wheel) { wheel.accepted = false }
+        onEntered: root.setHoveredIslandPill(root.selectedScopeTargetSpec, true)
+        onExited: root.setHoveredIslandPill(root.selectedScopeTargetSpec, false)
       }
     }
   }
@@ -2819,7 +3031,11 @@ Item {
       id: keyScope
       anchors.fill: parent
       focus: root.opened
+      onActiveFocusChanged: if (!activeFocus) root.ctrlKeyHeld = false
       Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_Control) {
+          root.ctrlKeyHeld = true
+        }
         if (shortcutConfirmDialog.opened) {
           if (shortcutConfirmDialog.handleKey(event)) event.accepted = true
           return
@@ -2831,6 +3047,11 @@ Item {
         if (event.key === Qt.Key_Escape) {
           root.dismiss()
           event.accepted = true
+        }
+      }
+      Keys.onReleased: function(event) {
+        if (event.key === Qt.Key_Control) {
+          root.ctrlKeyHeld = false
         }
       }
 
@@ -2889,7 +3110,8 @@ Item {
 
         // Passive press observer sitting above Flickable and all child controls:
         // sees every click anywhere inside the card without stealing grabs,
-        // and immediately re-locks any active slider when clicking outside it.
+        // re-locks any active slider when clicking outside it, and captures
+        // Ctrl+Left-Click even before keyboard focus reaches keyScope.
         Item {
           anchors.fill: parent
           z: 999
@@ -2905,6 +3127,20 @@ Item {
                 root.activeSlider = null
               }
             }
+          }
+
+          PointHandler {
+            acceptedButtons: Qt.LeftButton
+            acceptedModifiers: Qt.ControlModifier
+            grabPermissions: PointerHandler.TakeOverForbidden
+            onActiveChanged: if (active) root.lastPressWasCtrl = true
+          }
+
+          PointHandler {
+            acceptedButtons: Qt.LeftButton
+            acceptedModifiers: Qt.NoModifier
+            grabPermissions: PointerHandler.TakeOverForbidden
+            onActiveChanged: if (active) root.lastPressWasCtrl = false
           }
         }
 
@@ -3167,18 +3403,21 @@ Item {
               accent: Commons.Color.accent
               fontSize: Style.font.caption
               onHovered: function(h) { root.setHoveredIslandPill("all", h) }
-              onClicked: root.selectedIslandId = "all"
+              onClicked: root.selectSingleScope("all")
+              onRightClicked: root.selectSingleScope("all")
             }
 
             Button {
               text: root.cfg.mainName || strings.t("islandMain")
+              tooltipText: root.hasExtraIslands ? strings.t("islandMultiSelectHint") : ""
               bordered: true
-              selected: root.editingMain
+              selected: root.isIslandPillSelected("main")
               foreground: Commons.Color.popups.text
               accent: Commons.Color.accent
               fontSize: Style.font.caption
               onHovered: function(h) { root.setHoveredIslandPill("main", h) }
-              onClicked: root.selectedIslandId = "main"
+              onClicked: root.clickIslandPill("main")
+              onRightClicked: root.toggleMultiScope("main")
             }
 
             Repeater {
@@ -3187,13 +3426,42 @@ Item {
               Button {
                 required property var modelData
                 text: modelData.name
+                tooltipText: strings.t("islandMultiSelectHint")
                 bordered: true
-                selected: root.selectedIslandId === modelData.id
+                selected: root.isIslandPillSelected(modelData.id)
                 foreground: Commons.Color.popups.text
                 accent: Commons.Color.accent
                 fontSize: Style.font.caption
                 onHovered: function(h) { root.setHoveredIslandPill(modelData.id, h) }
-                onClicked: root.selectedIslandId = modelData.id
+                onClicked: root.clickIslandPill(modelData.id)
+                onRightClicked: root.toggleMultiScope(modelData.id)
+              }
+            }
+
+            Rectangle {
+              visible: root.editingMulti
+              implicitWidth: multiCountLbl.implicitWidth + Style.space(12)
+              implicitHeight: Style.space(24)
+              radius: Math.round(implicitHeight / 2)
+              color: Util.alpha(Commons.Color.accent, multiBadgeMouse.containsMouse ? 0.24 : 0.14)
+              border.width: 1
+              border.color: Util.alpha(Commons.Color.accent, 0.55)
+
+              PlainText {
+                id: multiCountLbl
+                anchors.centerIn: parent
+                text: strings.t("islandMultiSelectedBadge").arg(root.selectedIslandIds.length)
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                color: Commons.Color.accent
+              }
+
+              MouseArea {
+                id: multiBadgeMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                onEntered: root.setHoveredIslandPill(root.selectedScopeTargetSpec, true)
+                onExited: root.setHoveredIslandPill(root.selectedScopeTargetSpec, false)
               }
             }
 
@@ -3546,7 +3814,8 @@ Item {
                 accent: Commons.Color.accent
                 fontSize: Style.font.caption
                 onHovered: function(h) { root.setHoveredIslandPill("all", h) }
-                onClicked: root.selectedIslandId = "all"
+                onClicked: root.selectSingleScope("all")
+                onRightClicked: root.selectSingleScope("all")
               }
 
               Button {
@@ -3555,13 +3824,15 @@ Item {
                 text: root.hasExtraIslands
                   ? (baseName + " (" + widgetCnt + ")")
                   : baseName
+                tooltipText: root.hasExtraIslands ? strings.t("islandMultiSelectHint") : ""
                 bordered: true
-                selected: root.editingMain
+                selected: root.isIslandPillSelected("main")
                 foreground: Commons.Color.popups.text
                 accent: Commons.Color.accent
                 fontSize: Style.font.caption
                 onHovered: function(h) { root.setHoveredIslandPill("main", h) }
-                onClicked: root.selectedIslandId = "main"
+                onClicked: root.clickIslandPill("main")
+                onRightClicked: root.toggleMultiScope("main")
               }
 
               Repeater {
@@ -3571,13 +3842,15 @@ Item {
                   required property var modelData
                   readonly property int widgetCnt: root.widgetCountForIsland(modelData ? modelData.id : "")
                   text: modelData.name + " (" + widgetCnt + ")"
+                  tooltipText: strings.t("islandMultiSelectHint")
                   bordered: true
-                  selected: root.selectedIslandId === modelData.id
+                  selected: root.isIslandPillSelected(modelData.id)
                   foreground: Commons.Color.popups.text
                   accent: Commons.Color.accent
                   fontSize: Style.font.caption
                   onHovered: function(h) { root.setHoveredIslandPill(modelData.id, h) }
-                  onClicked: root.selectedIslandId = modelData.id
+                  onClicked: root.clickIslandPill(modelData.id)
+                  onRightClicked: root.toggleMultiScope(modelData.id)
                 }
               }
 
@@ -3601,8 +3874,17 @@ Item {
               wrapMode: Text.WordWrap
             }
 
+            PlainText {
+              visible: root.hasExtraIslands && !root.editingMulti
+              text: strings.t("islandMultiSelectTip")
+              font.pixelSize: Style.font.caption
+              color: Util.alpha(Commons.Color.popups.text, 0.52)
+              Layout.fillWidth: true
+              wrapMode: Text.WordWrap
+            }
+
             // Per-island identity, placement, style actions & widget assignment card.
-            // Every section below edits the currently selected island directly.
+            // Supports both single-island and multi-island selections cleanly.
             BorderSurface {
               visible: !root.editingAll
               Layout.fillWidth: true
@@ -3628,35 +3910,53 @@ Item {
                     spacing: Style.space(1)
 
                     PlainText {
-                      text: strings.t("islandScopeOne").arg(root.activeCfg.islandName || strings.t("islandMain"))
+                      text: root.editingMulti
+                        ? strings.t("islandScopeMulti").arg(root.selectedIslandIds.length).arg(root.selectedScopeFullNames)
+                        : strings.t("islandScopeOne").arg(root.activeCfg.islandName || strings.t("islandMain"))
                       font.bold: true
-                      elide: Text.ElideRight
+                      wrapMode: Text.WordWrap
                       Layout.fillWidth: true
                     }
 
                     PlainText {
                       readonly property bool hasCustomVis: String(root.activeCfg.visibilityOverride || "inherit") !== "inherit"
                       readonly property int styleCnt: root.activeCfg.overrideCount || 0
-                      text: styleCnt > 0 && hasCustomVis
-                        ? (strings.t("islandBehaviorCustom") + " · " + strings.t("islandOverridesCount").arg(styleCnt))
-                        : (styleCnt > 0
-                          ? strings.t("islandOverridesCount").arg(styleCnt)
-                          : (hasCustomVis ? strings.t("islandBehaviorCustom") : strings.t("islandInheriting")))
+                      text: root.editingMulti
+                        ? (root.selectedOverrideIslandCount > 0
+                          ? strings.t("islandMultiOverridesCount").arg(root.selectedOverrideIslandCount).arg(root.selectedIslandIds.length)
+                          : strings.t("islandMultiInheriting"))
+                        : (styleCnt > 0 && hasCustomVis
+                          ? (strings.t("islandBehaviorCustom") + " · " + strings.t("islandOverridesCount").arg(styleCnt))
+                          : (styleCnt > 0
+                            ? strings.t("islandOverridesCount").arg(styleCnt)
+                            : (hasCustomVis ? strings.t("islandBehaviorCustom") : strings.t("islandInheriting"))))
                       font.pixelSize: Style.font.caption
-                      color: (styleCnt > 0 || hasCustomVis)
+                      wrapMode: Text.WordWrap
+                      Layout.fillWidth: true
+                      color: (root.editingMulti ? root.selectedOverrideIslandCount > 0 : (styleCnt > 0 || hasCustomVis))
                         ? Commons.Color.accent
                         : Util.alpha(Commons.Color.popups.text, 0.58)
                     }
                   }
 
                   Button {
-                    visible: (root.activeCfg.overrideCount || 0) > 0
+                    visible: root.selectedHasAnyStyleOverrides
                     text: strings.t("islandResetStyle")
                     bordered: true
                     foreground: Commons.Color.popups.text
                     accent: Commons.Color.accent
                     fontSize: Style.font.caption
                     onClicked: root.resetSelectedIslandStyle()
+                  }
+
+                  Button {
+                    visible: root.editingMulti
+                    text: strings.t("islandClearSelection")
+                    bordered: true
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.selectSingleScope("all")
                   }
 
                   Button {
@@ -3702,7 +4002,17 @@ Item {
                   }
                 }
 
+                PlainText {
+                  visible: root.editingMulti
+                  text: strings.t("islandMultiSingleOnlyNote")
+                  font.pixelSize: Style.font.caption
+                  color: Util.alpha(Commons.Color.popups.text, 0.58)
+                  Layout.fillWidth: true
+                  wrapMode: Text.WordWrap
+                }
+
                 RowLayout {
+                  visible: root.editingSingle
                   Layout.fillWidth: true
                   spacing: Style.space(8)
 
@@ -3720,10 +4030,10 @@ Item {
                     accent: Commons.Color.accent
                     Component.onCompleted: text = root.activeCfg.islandName || ""
                     onAccepted: {
-                      if (!root.editingAll) root.patchActivePlacement({ name: text })
+                      if (root.editingSingle) root.patchActivePlacement({ name: text })
                     }
                     onEditingFinished: {
-                      if (!root.editingAll && text !== (root.activeCfg.islandName || "")) {
+                      if (root.editingSingle && text !== (root.activeCfg.islandName || "")) {
                         root.patchActivePlacement({ name: text })
                       }
                     }
@@ -3844,12 +4154,12 @@ Item {
               text: strings.t("section.visibility")
             }
 
-            // Quick Preview Action (scoped to active island or all islands)
+            // Quick Preview Action (scoped to active island(s) or all islands)
             Button {
               Layout.fillWidth: true
               text: root.editingAll
                 ? strings.t("testAnimation")
-                : strings.t("testAnimationIsland").arg(root.activeCfg.islandName || strings.t("islandMain"))
+                : strings.t("testAnimationIsland").arg(root.selectedScopeSummary)
               bordered: true
               foreground: Commons.Color.popups.text
               accent: Commons.Color.accent
@@ -3878,7 +4188,7 @@ Item {
 
               ButtonGroup {
                 visible: !root.editingAll
-                value: root.activeCfg.visibilityOverride || "inherit"
+                value: root.selectedVisibilityMixed ? "" : (root.activeCfg.visibilityOverride || "inherit")
                 foreground: Commons.Color.popups.text
                 accent: Commons.Color.accent
                 options: [
@@ -3892,9 +4202,11 @@ Item {
               }
 
               PlainText {
-                text: (!root.editingAll && String(root.activeCfg.visibilityOverride || "inherit") === "inherit")
-                  ? strings.t("visibilityHint.synced").arg(strings.t("visibilityMode." + root.cfg.visibilityMode))
-                  : strings.t("visibilityHint." + root.activeEffectiveVisibilityMode)
+                text: root.selectedVisibilityMixed
+                  ? strings.t("visibilityHint.mixed")
+                  : ((!root.editingAll && String(root.activeCfg.visibilityOverride || "inherit") === "inherit")
+                    ? strings.t("visibilityHint.synced").arg(strings.t("visibilityMode." + root.cfg.visibilityMode))
+                    : strings.t("visibilityHint." + root.activeEffectiveVisibilityMode))
                 font.pixelSize: Style.font.caption
                 color: Util.alpha(Commons.Color.popups.text, 0.62)
                 Layout.fillWidth: true
@@ -3940,7 +4252,7 @@ Item {
 
                   Button {
                     required property var modelData
-                    readonly property bool displaySelected: !root.allIslandsDisplaysMixed
+                    readonly property bool displaySelected: !root.selectedDisplaysMixed
                       && !root.activeDisplaysIsAll
                       && !root.activeDisplaysIsPrimary
                       && root.activeDisplays.indexOf(modelData.name) !== -1
@@ -3963,8 +4275,8 @@ Item {
               }
 
               PlainText {
-                text: root.allIslandsDisplaysMixed
-                  ? strings.t("islandDisplaysHint.mixed")
+                text: root.selectedDisplaysMixed
+                  ? (root.editingAll ? strings.t("islandDisplaysHint.mixed") : strings.t("islandDisplaysHint.mixedSelected"))
                   : (root.activeDisplaysIsAll
                     ? strings.t("islandDisplaysHint.all")
                     : (root.activeDisplaysIsPrimary
@@ -3980,7 +4292,7 @@ Item {
             }
 
             SliderRow {
-              visible: root.activeEffectiveVisibilityMode === "hover" || root.activeEffectiveVisibilityMode === "timed"
+              visible: root.selectedAnyTimedOrHover
               label: strings.t("autoHideDelay")
               valueText: Commons.I18n.formatNumber(root.activeCfg.autoHideDelay, 2) + " s"
               value: root.activeCfg.autoHideDelay
@@ -4044,7 +4356,17 @@ Item {
 
             // Per-scope shortcut editor: global toggle under All Islands, or a
             // dedicated per-island Hyprland shortcut under Main / Island 2 / etc.
+            PlainText {
+              visible: root.editingMulti
+              text: strings.t("shortcutMultiHint")
+              font.pixelSize: Style.font.caption
+              color: Util.alpha(Commons.Color.popups.text, 0.58)
+              Layout.fillWidth: true
+              wrapMode: Text.WordWrap
+            }
+
             ColumnLayout {
+              visible: !root.editingMulti
               Layout.fillWidth: true
               spacing: Style.space(10)
 
@@ -4208,6 +4530,13 @@ Item {
               onValueEdited: function(v) { root.patchActiveStyle({ heightPercent: Math.round(v * 100) / 100 }) }
             }
 
+            AnchorMatrixPicker {
+              horizontalAnchor: root.activeAnchors.horizontal
+              verticalAnchor: root.activeAnchors.vertical
+              verticalBar: root.activeBarVertical
+              onAnchorSelected: function(h, v) { root.setActiveAnchorPoint(h, v) }
+            }
+
             ColumnLayout {
               Layout.fillWidth: true
               spacing: Style.space(6)
@@ -4223,54 +4552,93 @@ Item {
                 SliderRow {
                   compact: true
                   label: strings.t("offset.top")
-                  valueText: Commons.I18n.formatNumber(root.activeCfg.offsetTopPercent, 2) + "%"
-                  value: root.activeCfg.offsetTopPercent
+                  valueText: Commons.I18n.formatNumber(root.activeOffsets.top, 2) + "%"
+                  value: root.activeOffsets.top
                   minimum: 0.0
                   maximum: 100.0
                   hardMinimum: 0.0
                   hardMaximum: 100.0
                   step: 0.25
-                  onValueEdited: function(v) { root.patchActivePlacement({ offsetTopPercent: Math.round(v * 100) / 100 }) }
+                  onValueEdited: function(v) {
+                    root.patchActivePlacement(ConfigStore.buildComplementaryOffsetPatch("top", v))
+                  }
                 }
 
                 SliderRow {
                   compact: true
                   label: strings.t("offset.bottom")
-                  valueText: Commons.I18n.formatNumber(root.activeCfg.offsetBottomPercent, 2) + "%"
-                  value: root.activeCfg.offsetBottomPercent
+                  valueText: Commons.I18n.formatNumber(root.activeOffsets.bottom, 2) + "%"
+                  value: root.activeOffsets.bottom
                   minimum: 0.0
                   maximum: 100.0
                   hardMinimum: 0.0
                   hardMaximum: 100.0
                   step: 0.25
-                  onValueEdited: function(v) { root.patchActivePlacement({ offsetBottomPercent: Math.round(v * 100) / 100 }) }
+                  onValueEdited: function(v) {
+                    root.patchActivePlacement(ConfigStore.buildComplementaryOffsetPatch("bottom", v))
+                  }
                 }
 
                 SliderRow {
                   compact: true
                   label: strings.t("offset.left")
-                  valueText: Commons.I18n.formatNumber(root.activeCfg.offsetLeftPercent, 2) + "%"
-                  value: root.activeCfg.offsetLeftPercent
+                  valueText: Commons.I18n.formatNumber(root.activeOffsets.left, 2) + "%"
+                  value: root.activeOffsets.left
                   minimum: 0.0
                   maximum: 100.0
                   hardMinimum: 0.0
                   hardMaximum: 100.0
                   step: 0.25
-                  onValueEdited: function(v) { root.patchActivePlacement({ offsetLeftPercent: Math.round(v * 100) / 100 }) }
+                  onValueEdited: function(v) {
+                    root.patchActivePlacement(ConfigStore.buildComplementaryOffsetPatch("left", v))
+                  }
                 }
 
                 SliderRow {
                   compact: true
                   label: strings.t("offset.right")
-                  valueText: Commons.I18n.formatNumber(root.activeCfg.offsetRightPercent, 2) + "%"
-                  value: root.activeCfg.offsetRightPercent
+                  valueText: Commons.I18n.formatNumber(root.activeOffsets.right, 2) + "%"
+                  value: root.activeOffsets.right
                   minimum: 0.0
                   maximum: 100.0
                   hardMinimum: 0.0
                   hardMaximum: 100.0
                   step: 0.25
-                  onValueEdited: function(v) { root.patchActivePlacement({ offsetRightPercent: Math.round(v * 100) / 100 }) }
+                  onValueEdited: function(v) {
+                    root.patchActivePlacement(ConfigStore.buildComplementaryOffsetPatch("right", v))
+                  }
                 }
+              }
+            }
+
+            ColumnLayout {
+              Layout.fillWidth: true
+              spacing: Style.space(6)
+
+              PlainText { text: strings.t("islandEdge") }
+
+              ButtonGroup {
+                value: root.selectedPositionsMixed ? "" : root.activeBarPosition
+                foreground: Commons.Color.popups.text
+                accent: Commons.Color.accent
+                options: [
+                  { value: "top", label: strings.t("offset.top") },
+                  { value: "bottom", label: strings.t("offset.bottom") },
+                  { value: "left", label: strings.t("offset.left") },
+                  { value: "right", label: strings.t("offset.right") }
+                ]
+                onChanged: function(val) {
+                  root.switchActiveEdge(val)
+                }
+              }
+
+              PlainText {
+                visible: root.selectedPositionsMixed
+                text: strings.t("islandEdgeMixedHint")
+                font.pixelSize: Style.font.caption
+                color: Util.alpha(Commons.Color.popups.text, 0.58)
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
               }
             }
 
@@ -4303,45 +4671,6 @@ Item {
               hardMaximum: 100.0
               step: 1.0
               onValueEdited: function(v) { root.patchActivePlacement({ lengthPercent: Math.round(v * 100) / 100 }) }
-            }
-
-            ColumnLayout {
-              Layout.fillWidth: true
-              spacing: Style.space(6)
-
-              PlainText { text: strings.t("barAlignment") }
-
-              ButtonGroup {
-                value: root.activeCfg.barAlignment
-                foreground: Commons.Color.popups.text
-                accent: Commons.Color.accent
-                options: [
-                  { value: "start", label: root.activeBarVertical ? strings.t("barAlignment.top") : strings.t("barAlignment.left") },
-                  { value: "center", label: strings.t("barAlignment.center") },
-                  { value: "end", label: root.activeBarVertical ? strings.t("barAlignment.bottom") : strings.t("barAlignment.right") }
-                ]
-                onChanged: function(val) { root.patchActivePlacement({ barAlignment: val }) }
-              }
-            }
-
-            ColumnLayout {
-              Layout.fillWidth: true
-              spacing: Style.space(6)
-
-              PlainText { text: strings.t("islandEdge") }
-
-              ButtonGroup {
-                value: root.activeBarPosition
-                foreground: Commons.Color.popups.text
-                accent: Commons.Color.accent
-                options: [
-                  { value: "top", label: strings.t("offset.top") },
-                  { value: "bottom", label: strings.t("offset.bottom") },
-                  { value: "left", label: strings.t("offset.left") },
-                  { value: "right", label: strings.t("offset.right") }
-                ]
-                onChanged: function(val) { root.patchActivePlacement({ position: val }) }
-              }
             }
 
             SliderRow {
@@ -4736,23 +5065,21 @@ Item {
 
                       readonly property real estScreenX: {
                         const sw = root.refScreenWidth
-                        const offL = Math.round(sw * Number(root.activeCfg.offsetLeftPercent || 0) / 100)
-                        const offR = Math.round(sw * Number(root.activeCfg.offsetRightPercent || 0) / 100)
-                        if (root.activeBarPosition === "left") return offL
-                        if (root.activeBarPosition === "right") return Math.max(0, sw - width - offR)
-                        if (root.activeCfg.barAlignment === "start") return offL
-                        if (root.activeCfg.barAlignment === "end") return Math.max(0, sw - width - offR)
-                        return Math.max(0, Math.round((sw - width) / 2))
+                        const sh = root.refScreenHeight
+                        if (root.activeBarVertical) {
+                          const m = ConfigStore.resolveFloatEdgeMarginPx(root.activeCfg, root.activeBarPosition, sw, sh, width)
+                          return root.activeBarPosition === "right" ? Math.max(0, sw - width - m) : m
+                        }
+                        return Math.round(ConfigStore.resolveAlongAxisPosition(root.activeCfg, root.activeBarPosition, sw, width, 0, 0))
                       }
                       readonly property real estScreenY: {
+                        const sw = root.refScreenWidth
                         const sh = root.refScreenHeight
-                        const offT = Math.round(sh * Number(root.activeCfg.offsetTopPercent || 0) / 100)
-                        const offB = Math.round(sh * Number(root.activeCfg.offsetBottomPercent || 0) / 100)
-                        if (root.activeBarPosition === "top") return offT
-                        if (root.activeBarPosition === "bottom") return Math.max(0, sh - height - offB)
-                        if (root.activeCfg.barAlignment === "start") return offT
-                        if (root.activeCfg.barAlignment === "end") return Math.max(0, sh - height - offB)
-                        return Math.max(0, Math.round((sh - height) / 2))
+                        if (!root.activeBarVertical) {
+                          const m = ConfigStore.resolveFloatEdgeMarginPx(root.activeCfg, root.activeBarPosition, sw, sh, height)
+                          return root.activeBarPosition === "bottom" ? Math.max(0, sh - height - m) : m
+                        }
+                        return Math.round(ConfigStore.resolveAlongAxisPosition(root.activeCfg, root.activeBarPosition, sh, height, 0, 0))
                       }
                       readonly property var imgGeo: ConfigStore.resolveBackgroundImageGeometry({
                         fitMode: root.activeCfg.backgroundImageFit || "cover",
