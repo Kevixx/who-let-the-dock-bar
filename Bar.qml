@@ -12,6 +12,7 @@ import qs.Commons as Commons
 import qs.Ui
 import "lib/BarModel.js" as BarModel
 import "lib/ConfigStore.js" as ConfigStore
+import "lib/PresetStore.js" as PresetStore
 import "components"
 
 Item {
@@ -632,7 +633,7 @@ Item {
       Util.execArgv([
         "sh", "-c",
         "sleep 0.4; cfg=\"$HOME/.config/omarchy/shell.json\"; " +
-        "pcfg=\"$HOME/.config/omarchy/" + ConfigStore.CONFIG_FILENAME + "\"; " +
+        "pcfg=\"$HOME/.config/omarchy/" + ConfigStore.STUDIO_DIRNAME + "/" + ConfigStore.CONFIG_FILENAME + "\"; " +
         "[ -f \"$cfg\" ] || exit 0; " +
         "active=$(jq -r '.bar.id // \"omarchy.bar\"' \"$cfg\" 2>/dev/null); " +
         "if [ \"$active\" != \"$1\" ]; then " +
@@ -1065,12 +1066,14 @@ Item {
 
   readonly property bool vertical: configuredPosition === "left" || configuredPosition === "right"
 
-  // Live customization store (~/.config/omarchy/who-let-the-dock-bar.json)
-  // plus automatic last-known-good sibling backup (.json.bak) used as a
+  // Live customization store (~/.config/omarchy/omarchy-studio/config.json)
+  // plus automatic last-known-good sibling backup (config.json.bak) used as a
   // read-only fallback when the main JSON is corrupted or unreadable.
   property var dockBarConfig: ConfigStore.defaults()
+  property bool studioStorageReady: false
   property bool dockBarConfigLoaded: false
   property bool dockBarConfigLoadFailed: false
+  property bool dockBarConfigSanitized: false
   property bool dockBarUsingBackup: false
   property var dockBarBackupCfg: null
   property string lastSyncedBackupText: ""
@@ -1081,8 +1084,49 @@ Item {
   property bool widgetRepairTimedOut: false
   property bool legacyHideSettingsButton: false
   property bool settingsWidgetSeedAttempted: false
-  readonly property string dockBarConfigPath: omarchyConfigDir + "/" + ConfigStore.CONFIG_FILENAME
-  readonly property string dockBarBackupPath: omarchyConfigDir + "/" + ConfigStore.BACKUP_FILENAME
+  readonly property string studioConfigDir: omarchyConfigDir + "/" + ConfigStore.STUDIO_DIRNAME
+  readonly property string dockBarConfigPath: studioConfigDir + "/" + ConfigStore.CONFIG_FILENAME
+  readonly property string dockBarBackupPath: studioConfigDir + "/" + ConfigStore.BACKUP_FILENAME
+
+  // Ensures ~/.config/omarchy/omarchy-studio exists and atomically migrates
+  // any legacy ~/.config/omarchy/who-let-the-dock-bar*.json(.bak) files once
+  // without ever overwriting existing files inside the Studio folder.
+  Process {
+    id: studioStorageInitProc
+    running: true
+    command: [
+      "sh", "-c",
+      "dir=\"$1\"; old=\"$2\"; mkdir -p -- \"$dir\" || exit 1; " +
+      "migrate() { [ -f \"$1\" ] && [ ! -e \"$2\" ] && mv -n -- \"$1\" \"$2\" 2>/dev/null || true; }; " +
+      "migrate \"$old/$3\" \"$dir/$4\"; " +
+      "migrate \"$old/$5\" \"$dir/$6\"; " +
+      "migrate \"$old/$7\" \"$dir/$8\"; " +
+      "migrate \"$old/$9\" \"$dir/${10}\"",
+      "sh",
+      root.studioConfigDir,
+      root.omarchyConfigDir,
+      ConfigStore.LEGACY_CONFIG_FILENAME, ConfigStore.CONFIG_FILENAME,
+      ConfigStore.LEGACY_BACKUP_FILENAME, ConfigStore.BACKUP_FILENAME,
+      PresetStore.LEGACY_PRESETS_FILENAME, PresetStore.PRESETS_FILENAME,
+      PresetStore.LEGACY_PRESETS_BACKUP_FILENAME, PresetStore.PRESETS_BACKUP_FILENAME
+    ]
+    onExited: {
+      root.studioStorageReady = true
+      if (studioDirWatcher.path !== root.studioConfigDir) {
+        studioDirWatcher.path = root.studioConfigDir
+      }
+      if (!root.dockBarConfigLoaded || root.dockBarConfigLoadFailed) {
+        dockBarBackupFile.reload()
+        dockBarConfigFile.reload()
+      } else {
+        if (!root.dockBarConfigSanitized) {
+          root.maybeSyncDockBarBackup(root.dockBarConfig)
+        }
+        Qt.callLater(root.maybeSeedSettingsWidget)
+        Qt.callLater(root.scheduleMergedDockSync)
+      }
+    }
+  }
 
   FileView {
     id: shellConfigSnapshotFile
@@ -1167,6 +1211,7 @@ Item {
   }
 
   function maybeSyncDockBarBackup(cfg) {
+    if (!root.studioStorageReady) return
     const ser = ConfigStore.serializeResult(cfg)
     if (!ser.ok) return
     root.dockBarBackupCfg = ser.config
@@ -1177,19 +1222,20 @@ Item {
 
   function persistDockBarConfig(nextCfg) {
     // Never overwrite an existing config file on disk while initial loading
-    // has not completed or after a read/parse error on that file, and reject
-    // any oversized write rather than silently dropping unrelated settings.
-    if (!root.dockBarConfigLoaded || root.dockBarConfigLoadFailed) return false
+    // or storage directory migration has not completed, or after a read/parse
+    // error, and reject oversized writes rather than dropping settings.
+    if (!root.studioStorageReady || !root.dockBarConfigLoaded || root.dockBarConfigLoadFailed) return false
     const res = ConfigStore.serializeResult(nextCfg)
     if (!res.ok) return false
     root.dockBarConfig = res.config
+    root.dockBarConfigSanitized = false
     dockBarConfigFile.setText(res.text)
     root.maybeSyncDockBarBackup(res.config)
     return true
   }
 
   function maybeSeedSettingsWidget() {
-    if (root.settingsWidgetSeedAttempted || !root.dockBarConfigLoaded || root.dockBarConfigLoadFailed) return
+    if (root.settingsWidgetSeedAttempted || !root.studioStorageReady || !root.dockBarConfigLoaded || root.dockBarConfigLoadFailed) return
     if (root.dockBarConfig && root.dockBarConfig.settingsWidgetSeeded) {
       root.settingsWidgetSeedAttempted = true
       return
@@ -1282,6 +1328,7 @@ Item {
       }
       root.dockBarConfigLoadFailed = false
       root.dockBarUsingBackup = false
+      root.dockBarConfigSanitized = res.sanitized
       const parsed = res.raw
       if (parsed.showSettingsButton === false) {
         root.legacyHideSettingsButton = true
@@ -1317,8 +1364,12 @@ Item {
         }
         return
       }
+      // Wait for one-time directory creation & legacy migration before
+      // treating a missing new path as a fresh installation.
+      if (!root.studioStorageReady) return
       root.dockBarConfigLoadFailed = false
       root.dockBarUsingBackup = false
+      root.dockBarConfigSanitized = false
       root.dockBarConfig = ConfigStore.defaults()
       root.dockBarConfigLoaded = true
       Qt.callLater(root.maybeSeedSettingsWidget)
@@ -1327,10 +1378,11 @@ Item {
     onFileChanged: reload()
   }
 
-  // Watch parent directory too so first-time creation of the config file
-  // hot-reloads immediately on fresh installations.
+  // Watch the Studio config folder so first-time creation or external
+  // replacements of config.json hot-reload immediately.
   FileView {
-    path: root.omarchyConfigDir
+    id: studioDirWatcher
+    path: ""
     watchChanges: true
     preload: false
     printErrors: false
@@ -2202,7 +2254,7 @@ Item {
   }
 
   // Writes where a dragged widget landed, handling both same-bar section
-  // moves (shell.json) and cross-island assignments (who-let-the-dock-bar.json).
+  // moves (shell.json) and cross-island assignments (omarchy-studio/config.json).
   function landBarDrag(move) {
     clearBarDrag()
     if (!move || JSON.stringify(root.allDragSections) !== move.keys) return

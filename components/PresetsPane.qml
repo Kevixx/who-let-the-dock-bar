@@ -23,7 +23,7 @@ ColumnLayout {
   property bool sanitized: false
   property int droppedCount: 0
   property bool sanitizedDismissed: false
-  property string presetsDisplayPath: "~/.config/omarchy/who-let-the-dock-bar-presets.json"
+  property string presetsDisplayPath: "~/.config/omarchy/omarchy-studio/presets.json"
   property string presetsAbsolutePath: ""
   property var lastUndoSnapshot: null
   property string statusText: ""

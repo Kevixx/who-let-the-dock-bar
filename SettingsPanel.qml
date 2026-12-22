@@ -139,18 +139,21 @@ Item {
 
   readonly property string home: Quickshell.env("HOME")
   readonly property string omarchyConfigDir: home + "/.config/omarchy"
+  readonly property string studioConfigDir: omarchyConfigDir + "/" + ConfigStore.STUDIO_DIRNAME
+  readonly property string studioDisplayDir: "~/.config/omarchy/" + ConfigStore.STUDIO_DIRNAME
   readonly property string hyprConfigDir: home + "/.config/hypr"
-  readonly property string configPath: omarchyConfigDir + "/" + ConfigStore.CONFIG_FILENAME
-  readonly property string configBackupPath: omarchyConfigDir + "/" + ConfigStore.BACKUP_FILENAME
-  readonly property string configDisplayPath: "~/.config/omarchy/" + ConfigStore.CONFIG_FILENAME
-  readonly property string configBackupDisplayPath: "~/.config/omarchy/" + ConfigStore.BACKUP_FILENAME
-  readonly property string presetsPath: omarchyConfigDir + "/" + PresetStore.PRESETS_FILENAME
-  readonly property string presetsBackupPath: omarchyConfigDir + "/" + PresetStore.PRESETS_BACKUP_FILENAME
-  readonly property string presetsDisplayPath: "~/.config/omarchy/" + PresetStore.PRESETS_FILENAME
-  readonly property string presetsBackupDisplayPath: "~/.config/omarchy/" + PresetStore.PRESETS_BACKUP_FILENAME
+  readonly property string configPath: studioConfigDir + "/" + ConfigStore.CONFIG_FILENAME
+  readonly property string configBackupPath: studioConfigDir + "/" + ConfigStore.BACKUP_FILENAME
+  readonly property string configDisplayPath: studioDisplayDir + "/" + ConfigStore.CONFIG_FILENAME
+  readonly property string configBackupDisplayPath: studioDisplayDir + "/" + ConfigStore.BACKUP_FILENAME
+  readonly property string presetsPath: studioConfigDir + "/" + PresetStore.PRESETS_FILENAME
+  readonly property string presetsBackupPath: studioConfigDir + "/" + PresetStore.PRESETS_BACKUP_FILENAME
+  readonly property string presetsDisplayPath: studioDisplayDir + "/" + PresetStore.PRESETS_FILENAME
+  readonly property string presetsBackupDisplayPath: studioDisplayDir + "/" + PresetStore.PRESETS_BACKUP_FILENAME
   readonly property string shellConfigPath: omarchyConfigDir + "/shell.json"
   readonly property string bindingsPath: hyprConfigDir + "/bindings.lua"
   readonly property string bindingsDisplayPath: "~/.config/hypr/bindings.lua"
+  property bool studioStorageReady: false
   readonly property string barPosition: root.shell && root.shell.bar ? String(root.shell.bar.position || "bottom") : "bottom"
   readonly property bool barVertical: barPosition === "left" || barPosition === "right"
   readonly property bool hasExtraIslands: Array.isArray(root.cfg.islands) && root.cfg.islands.length > 0
@@ -358,6 +361,37 @@ Item {
     }
   }
 
+  // Ensures ~/.config/omarchy/omarchy-studio exists and atomically migrates
+  // legacy ~/.config/omarchy/who-let-the-dock-bar*.json(.bak) files once
+  // before loading or writing.
+  Process {
+    id: studioStorageInitProc
+    running: true
+    command: [
+      "sh", "-c",
+      "dir=\"$1\"; old=\"$2\"; mkdir -p -- \"$dir\" || exit 1; " +
+      "migrate() { [ -f \"$1\" ] && [ ! -e \"$2\" ] && mv -n -- \"$1\" \"$2\" 2>/dev/null || true; }; " +
+      "migrate \"$old/$3\" \"$dir/$4\"; " +
+      "migrate \"$old/$5\" \"$dir/$6\"; " +
+      "migrate \"$old/$7\" \"$dir/$8\"; " +
+      "migrate \"$old/$9\" \"$dir/${10}\"",
+      "sh",
+      root.studioConfigDir,
+      root.omarchyConfigDir,
+      ConfigStore.LEGACY_CONFIG_FILENAME, ConfigStore.CONFIG_FILENAME,
+      ConfigStore.LEGACY_BACKUP_FILENAME, ConfigStore.BACKUP_FILENAME,
+      PresetStore.LEGACY_PRESETS_FILENAME, PresetStore.PRESETS_FILENAME,
+      PresetStore.LEGACY_PRESETS_BACKUP_FILENAME, PresetStore.PRESETS_BACKUP_FILENAME
+    ]
+    onExited: {
+      root.studioStorageReady = true
+      configBackupFile.reload()
+      configFile.reload()
+      presetsBackupFile.reload()
+      presetsFile.reload()
+    }
+  }
+
   FileView {
     id: configBackupFile
     path: root.configBackupPath
@@ -452,6 +486,7 @@ Item {
         }
         return
       }
+      if (!root.studioStorageReady) return
       root.configLoadFailed = false
       root.configLoadErrorCode = ""
       root.configUsingBackup = false
@@ -546,6 +581,7 @@ Item {
         root.presetsLoaded = true
         return
       }
+      if (!root.studioStorageReady) return
       root.presetsLoadFailed = false
       root.presetsLoadErrorCode = ""
       root.presetsUsingBackup = false
@@ -953,7 +989,7 @@ Item {
   }
 
   function maybeSyncConfigBackup(serializedText, normCfg) {
-    if (!serializedText || !normCfg) return
+    if (!root.studioStorageReady || !serializedText || !normCfg) return
     root.configBackupCfg = normCfg
     root.configBackupAvailable = true
     if (serializedText === root.lastSyncedConfigBackupText) return
@@ -962,7 +998,7 @@ Item {
   }
 
   function maybeSyncPresetsBackup(serializedText, normLib) {
-    if (!serializedText || !normLib) return
+    if (!root.studioStorageReady || !serializedText || !normLib) return
     root.presetsBackupLibrary = normLib
     root.presetsBackupAvailable = true
     if (serializedText === root.lastSyncedPresetsBackupText) return
@@ -1136,7 +1172,7 @@ Item {
   }
 
   function saveConfig(next) {
-    if (!root.configLoaded || root.configLoadFailed) return false
+    if (!root.studioStorageReady || !root.configLoaded || root.configLoadFailed) return false
     const res = ConfigStore.serializeResult(next)
     if (!res.ok) {
       root.configSaveError = strings.t("configSaveTooLargeError")
@@ -1356,7 +1392,7 @@ Item {
   }
 
   function savePresetsLibrary(nextLib) {
-    if (!root.presetsLoaded || root.presetsLoadFailed) return false
+    if (!root.studioStorageReady || !root.presetsLoaded || root.presetsLoadFailed) return false
     const ser = PresetStore.serializeLibraryResult(nextLib, ConfigStore)
     if (!ser.ok) {
       root.presetsStatus = strings.t("presets.errorTooLarge")
@@ -2103,10 +2139,14 @@ Item {
         }
       } catch (e) {}
     }
-    configBackupFile.reload()
-    configFile.reload()
-    presetsBackupFile.reload()
-    presetsFile.reload()
+    if (root.studioStorageReady) {
+      configBackupFile.reload()
+      configFile.reload()
+      presetsBackupFile.reload()
+      presetsFile.reload()
+    } else if (!studioStorageInitProc.running) {
+      studioStorageInitProc.running = true
+    }
     shellConfigFile.reload()
     bindingsFile.reload()
     root.refreshLiveHyprBinds(null)
@@ -2170,7 +2210,10 @@ Item {
 
   onOpenedChanged: {
     if (opened) browserProbe.refresh()
-    else root.clearIslandHighlight()
+    else {
+      keyScope.cardDragging = false
+      root.clearIslandHighlight()
+    }
   }
   Component.onDestruction: root.clearIslandHighlight()
 
@@ -2752,15 +2795,23 @@ Item {
     id: overlay
     shown: root.opened && !root.pickingImage
     WlrLayershell.namespace: "omarchy-keyboard-panel"
-    shownLayer: WlrLayer.Overlay
-    shownKeyboardFocus: WlrKeyboardFocus.Exclusive
+    // Float on Top layer with OnDemand keyboard focus and a card-scoped input
+    // mask so clicks and typing outside the card pass straight through to the
+    // bar, islands, wallpaper app grid, and other windows — while bar popups
+    // and overlays on WlrLayer.Overlay still appear cleanly above Settings.
+    shownLayer: WlrLayer.Top
+    shownKeyboardFocus: WlrKeyboardFocus.OnDemand
+    mask: Region {
+      item: overlay.shown
+        ? ((keyScope.cardDragging || root.pendingConfirmOp !== null) ? keyScope : card)
+        : null
+    }
 
-    // Transparent scrim click dismisses the settings card (or cancels an open confirm dialog).
-    MouseArea {
-      anchors.fill: parent
-      onClicked: {
-        if (root.pendingConfirmOp) root.cancelShortcutConfirm()
-        else root.dismiss()
+    onTargetScreenChanged: {
+      const scrName = targetScreen && targetScreen.name ? String(targetScreen.name) : ""
+      if (scrName && scrName !== keyScope.lastCardScreenName) {
+        keyScope.hasCustomCardPos = false
+        keyScope.lastCardScreenName = scrName
       }
     }
 
@@ -2783,24 +2834,34 @@ Item {
         }
       }
 
+      property bool hasCustomCardPos: false
+      property real customCardX: 0
+      property real customCardY: 0
+      property bool cardDragging: false
+      property string lastCardScreenName: ""
+
       readonly property real cardWidth: Math.min(Style.space(680), Math.max(Style.space(480), parent.width - Style.space(48)))
       readonly property real cardHeight: Math.min(Style.space(650), Math.max(Style.space(360), parent.height - Style.space(96)))
       readonly property real sidebarWidth: Math.min(Style.space(174), Math.max(Style.space(138), Math.round(cardWidth * 0.265)))
+      readonly property real maxCardX: Math.max(0, parent.width - cardWidth)
+      readonly property real maxCardY: Math.max(0, parent.height - cardHeight)
+      readonly property real defaultCardX: Math.round((parent.width - cardWidth) / 2)
+      // Offset slightly away from the bar edge by default so the user can watch
+      // the live bar morph while dragging sliders.
+      readonly property real defaultCardY: Math.round(
+        root.effectiveBarPosition === "bottom"
+          ? Math.max(Style.space(24), (parent.height - cardHeight) / 2 - Style.space(28))
+          : (root.effectiveBarPosition === "top"
+            ? Math.min(parent.height - cardHeight - Style.space(24), (parent.height - cardHeight) / 2 + Style.space(28))
+            : (parent.height - cardHeight) / 2)
+      )
 
       BorderSurface {
         id: card
         width: keyScope.cardWidth
         height: keyScope.cardHeight
-        x: Math.round((parent.width - width) / 2)
-        // Offset slightly away from the bar edge so the user can watch the
-        // live bar morph while dragging sliders.
-        y: Math.round(
-          root.effectiveBarPosition === "bottom"
-            ? Math.max(Style.space(24), (parent.height - height) / 2 - Style.space(28))
-            : (root.effectiveBarPosition === "top"
-              ? Math.min(parent.height - height - Style.space(24), (parent.height - height) / 2 + Style.space(28))
-              : (parent.height - height) / 2)
-        )
+        x: Math.round(Math.max(0, Math.min(keyScope.maxCardX, keyScope.hasCustomCardPos ? keyScope.customCardX : keyScope.defaultCardX)))
+        y: Math.round(Math.max(0, Math.min(keyScope.maxCardY, keyScope.hasCustomCardPos ? keyScope.customCardY : keyScope.defaultCardY)))
         radius: Style.cornerRadius > 0 ? Style.cornerRadius : Style.space(8)
         color: Commons.Color.popups.background
         borderSpec: Border.surfaceSpec("panel", "border", Commons.Color.popups.border, 1)
@@ -2815,12 +2876,15 @@ Item {
           NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
         }
 
-        // Prevent clicks inside the card from closing the scrim, and re-lock any
-        // active slider when clicking empty space.
+        // Re-lock any active slider and restore keyboard focus to keyScope
+        // when clicking empty space inside the card.
         MouseArea {
           anchors.fill: parent
           acceptedButtons: Qt.AllButtons
-          onClicked: root.activeSlider = null
+          onClicked: {
+            root.activeSlider = null
+            keyScope.forceActiveFocus()
+          }
         }
 
         // Passive press observer sitting above Flickable and all child controls:
@@ -2844,7 +2908,7 @@ Item {
           }
         }
 
-        // --- Header ---
+        // --- Header (drag handle; double-click to re-center) ---
         Item {
           id: headerBar
           anchors.top: parent.top
@@ -2852,11 +2916,56 @@ Item {
           anchors.right: parent.right
           height: Style.space(58)
 
+          MouseArea {
+            id: headerDragArea
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
+            hoverEnabled: true
+            cursorShape: keyScope.cardDragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+
+            property real pressOffsetX: 0
+            property real pressOffsetY: 0
+
+            onPressed: function(mouse) {
+              root.activeSlider = null
+              keyScope.forceActiveFocus()
+              const pt = mapToItem(keyScope, mouse.x, mouse.y)
+              pressOffsetX = pt.x - card.x
+              pressOffsetY = pt.y - card.y
+              keyScope.cardDragging = true
+            }
+
+            onPositionChanged: function(mouse) {
+              if (!keyScope.cardDragging) return
+              const pt = mapToItem(keyScope, mouse.x, mouse.y)
+              keyScope.hasCustomCardPos = true
+              keyScope.customCardX = pt.x - pressOffsetX
+              keyScope.customCardY = pt.y - pressOffsetY
+            }
+
+            onReleased: keyScope.cardDragging = false
+            onCanceled: keyScope.cardDragging = false
+            onDoubleClicked: {
+              keyScope.cardDragging = false
+              keyScope.hasCustomCardPos = false
+            }
+          }
+
           RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: Style.space(18)
+            anchors.leftMargin: Style.space(14)
             anchors.rightMargin: Style.space(14)
             spacing: Style.space(8)
+
+            PlainText {
+              text: "⠿"
+              font.pixelSize: Style.font.body
+              color: Util.alpha(
+                Commons.Color.popups.text,
+                keyScope.cardDragging ? 0.85 : (headerDragArea.containsMouse ? 0.65 : 0.30)
+              )
+              Layout.alignment: Qt.AlignVCenter
+            }
 
             ColumnLayout {
               Layout.fillWidth: true
@@ -6048,7 +6157,7 @@ Item {
               configDisplayPath: root.configDisplayPath
               configAbsolutePath: root.configPath
               configBackupDisplayPath: root.configBackupDisplayPath
-              omarchyConfigDir: root.omarchyConfigDir
+              studioConfigDir: root.studioConfigDir
               configLoadFailed: root.configLoadFailed
               configLoadErrorCode: root.configLoadErrorCode
               configUsingBackup: root.configUsingBackup

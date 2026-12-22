@@ -112,9 +112,11 @@ o.bind("SUPER + CTRL + ALT + 2", "Toggle Island 2", "omarchy-shell io.github.kev
 
 All customization files are listed under **Config Files** in Studio Settings (with copyable paths, live health status, reload, backup restore, and repair actions):
 
-- **Studio config (styling, placement, behavior, islands, dock, search & app grid):** `~/.config/omarchy/who-let-the-dock-bar.json` (kept within 64 KB; automatic sibling backup at `~/.config/omarchy/who-let-the-dock-bar.json.bak`).
-- **Saved presets library:** `~/.config/omarchy/who-let-the-dock-bar-presets.json` (kept within 256 KB; automatic sibling backup at `~/.config/omarchy/who-let-the-dock-bar-presets.json.bak`).
+- **Studio config (styling, placement, behavior, islands, dock, search & app grid):** `~/.config/omarchy/omarchy-studio/config.json` (kept within 64 KB; automatic sibling backup at `~/.config/omarchy/omarchy-studio/config.json.bak`).
+- **Saved presets library:** `~/.config/omarchy/omarchy-studio/presets.json` (kept within 256 KB; automatic sibling backup at `~/.config/omarchy/omarchy-studio/presets.json.bak`).
 - **Managed Hyprland shortcuts:** `~/.config/hypr/bindings.lua` (strictly between `-- who-let-the-dock-bar:start` and `-- who-let-the-dock-bar:end`).
+
+*(Existing installs with legacy `~/.config/omarchy/who-let-the-dock-bar*.json` files are migrated into `~/.config/omarchy/omarchy-studio/` automatically on startup without overwriting existing files.)*
 
 Broken or corrupted JSON files are never silently overwritten — bars and presets fall back to their `.json.bak` auto-backup (or defaults) until you fix, restore, or reset them. Valid JSON with out-of-range or invalid fields is safely clamped on load, and typos or malformed lines inside the `bindings.lua` managed block are flagged in Settings with one-click block repair that leaves your personal bindings untouched:
 
@@ -210,7 +212,7 @@ omarchy plugin remove io.github.kevixx.who-let-the-dock-bar
 Optional cleanup:
 
 - Re-enable the stock dock if you hid it: `omarchy dock visibility first-app`
-- Remove your saved settings and preset files: `rm -f ~/.config/omarchy/who-let-the-dock-bar.json ~/.config/omarchy/who-let-the-dock-bar.json.bak ~/.config/omarchy/who-let-the-dock-bar-presets.json ~/.config/omarchy/who-let-the-dock-bar-presets.json.bak`
+- Remove your saved settings, presets, and backups folder: `rm -rf ~/.config/omarchy/omarchy-studio`
 - If you applied a managed shortcut, remove the `-- who-let-the-dock-bar:start` … `-- who-let-the-dock-bar:end` block from `~/.config/hypr/bindings.lua`.
 
 ## License

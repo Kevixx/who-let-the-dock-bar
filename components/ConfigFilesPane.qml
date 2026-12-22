@@ -12,10 +12,10 @@ import "../lib/PresetStore.js" as PresetStore
 ColumnLayout {
   id: root
 
-  property string configDisplayPath: "~/.config/omarchy/who-let-the-dock-bar.json"
+  property string configDisplayPath: "~/.config/omarchy/omarchy-studio/config.json"
   property string configAbsolutePath: ""
-  property string configBackupDisplayPath: "~/.config/omarchy/who-let-the-dock-bar.json.bak"
-  property string omarchyConfigDir: ""
+  property string configBackupDisplayPath: "~/.config/omarchy/omarchy-studio/config.json.bak"
+  property string studioConfigDir: ""
   property bool configLoadFailed: false
   property string configLoadErrorCode: ""
   property bool configUsingBackup: false
@@ -23,9 +23,9 @@ ColumnLayout {
   property bool configSanitized: false
   property int configSanitizedCount: 0
 
-  property string presetsDisplayPath: "~/.config/omarchy/who-let-the-dock-bar-presets.json"
+  property string presetsDisplayPath: "~/.config/omarchy/omarchy-studio/presets.json"
   property string presetsAbsolutePath: ""
-  property string presetsBackupDisplayPath: "~/.config/omarchy/who-let-the-dock-bar-presets.json.bak"
+  property string presetsBackupDisplayPath: "~/.config/omarchy/omarchy-studio/presets.json.bak"
   property bool presetsLoadFailed: false
   property string presetsLoadErrorCode: ""
   property bool presetsUsingBackup: false
@@ -166,6 +166,7 @@ ColumnLayout {
 
       PlainText {
         Layout.fillWidth: true
+        Layout.minimumWidth: 0
         text: pathRowCard.displayPath
         font.pixelSize: Style.font.caption
         color: Commons.Color.popups.text
@@ -244,12 +245,15 @@ ColumnLayout {
 
         ColumnLayout {
           Layout.fillWidth: true
+          Layout.minimumWidth: 0
           spacing: Style.space(2)
 
           PlainText {
             text: strings.t("files.configTitle")
             font.bold: true
+            wrapMode: Text.WordWrap
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
           }
 
           PlainText {
@@ -258,10 +262,13 @@ ColumnLayout {
             color: Util.alpha(Commons.Color.popups.text, 0.65)
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
           }
         }
 
         StatusPill {
+          Layout.alignment: Qt.AlignTop
+          Layout.minimumWidth: implicitWidth
           tone: root.configLoadFailed ? "error" : (root.configSanitized ? "warn" : "ok")
           label: root.configLoadFailed
             ? (root.configUsingBackup ? strings.t("files.statusUsingBackup") : strings.t("files.statusError"))
@@ -272,7 +279,7 @@ ColumnLayout {
       PathRow {
         displayPath: root.configDisplayPath
         absolutePath: root.configAbsolutePath
-        folderPath: root.omarchyConfigDir
+        folderPath: root.studioConfigDir
         copyLabel: strings.t("files.configTitle")
       }
 
@@ -404,12 +411,15 @@ ColumnLayout {
 
         ColumnLayout {
           Layout.fillWidth: true
+          Layout.minimumWidth: 0
           spacing: Style.space(2)
 
           PlainText {
             text: strings.t("files.presetsTitle")
             font.bold: true
+            wrapMode: Text.WordWrap
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
           }
 
           PlainText {
@@ -418,10 +428,13 @@ ColumnLayout {
             color: Util.alpha(Commons.Color.popups.text, 0.65)
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
           }
         }
 
         StatusPill {
+          Layout.alignment: Qt.AlignTop
+          Layout.minimumWidth: implicitWidth
           tone: root.presetsLoadFailed
             ? "error"
             : ((root.presetsSanitized || root.presetsDroppedCount > 0) ? "warn" : "ok")
@@ -436,7 +449,7 @@ ColumnLayout {
       PathRow {
         displayPath: root.presetsDisplayPath
         absolutePath: root.presetsAbsolutePath
-        folderPath: root.omarchyConfigDir
+        folderPath: root.studioConfigDir
         copyLabel: strings.t("files.presetsTitle")
       }
 
@@ -570,12 +583,15 @@ ColumnLayout {
 
         ColumnLayout {
           Layout.fillWidth: true
+          Layout.minimumWidth: 0
           spacing: Style.space(2)
 
           PlainText {
             text: strings.t("files.bindingsTitle")
             font.bold: true
+            wrapMode: Text.WordWrap
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
           }
 
           PlainText {
@@ -584,10 +600,13 @@ ColumnLayout {
             color: Util.alpha(Commons.Color.popups.text, 0.65)
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
           }
         }
 
         StatusPill {
+          Layout.alignment: Qt.AlignTop
+          Layout.minimumWidth: implicitWidth
           tone: root.bindingsHasProblem
             ? "error"
             : (root.bindingsInspection && root.bindingsInspection.hasBlock ? "ok" : "muted")

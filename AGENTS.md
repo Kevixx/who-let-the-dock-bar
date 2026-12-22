@@ -74,7 +74,7 @@ Apply SOLID rigorously when adding features or fixing bugs:
    - Hover-reveal widgets (`omarchy.tray`, `omarchy.indicators`) reserve their hidden extent inside `ModuleSlot` so hovering never shifts sibling sections or causes wiggle.
 4. **Interface Segregation (ISP):**
    - Expose only the capability-scoped `PluginBarApi` facade to third-party bar widgets; never inject host `Bar` / `Shell` internals, other plugins' private services, or authentication services.
-   - Keep `SettingsPanel.qml` decoupled from `Bar.qml` internals via the watched `~/.config/omarchy/who-let-the-dock-bar.json` file and Omarchy's `shell.mutateShellConfig` / IPC APIs.
+   - Keep `SettingsPanel.qml` decoupled from `Bar.qml` internals via the watched `~/.config/omarchy/omarchy-studio/config.json` file and Omarchy's `shell.mutateShellConfig` / IPC APIs.
 5. **Dependency Inversion (DIP):**
    - Depend on `lib/*.js` contracts, `qs.Commons` theme/style tokens (`root.barForeground`, `Commons.Color`, `Style.space()`, `Style.font.*`), and Omarchy's public CLI/IPC commands rather than hardcoded colors, magic pixel constants, or brittle host internals.
 

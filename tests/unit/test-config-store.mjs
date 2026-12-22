@@ -1579,7 +1579,11 @@ test("parseJsonResult reports load errors cleanly and serializeResult rejects ov
 });
 
 test("parseJsonResult reports sanitization diagnostics for manipulated JSON without false-positiving on clean or v1 configs", () => {
-  assert.equal(ConfigStore.BACKUP_FILENAME, "who-let-the-dock-bar.json.bak");
+  assert.equal(ConfigStore.STUDIO_DIRNAME, "omarchy-studio");
+  assert.equal(ConfigStore.CONFIG_FILENAME, "config.json");
+  assert.equal(ConfigStore.BACKUP_FILENAME, "config.json.bak");
+  assert.equal(ConfigStore.LEGACY_CONFIG_FILENAME, "who-let-the-dock-bar.json");
+  assert.equal(ConfigStore.LEGACY_BACKUP_FILENAME, "who-let-the-dock-bar.json.bak");
 
   // Clean serialized v2 config (with extra island & style overrides) has zero sanitization warnings.
   let clean = ConfigStore.withPatch(ConfigStore.defaults(), {

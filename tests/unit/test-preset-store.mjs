@@ -453,7 +453,10 @@ test("feature-only presets (dock, search, appGrid) apply cleanly and dock-only u
 });
 
 test("parseLibraryResult detects manipulated presets JSON, typo'd root keys, and dropped broken entries", () => {
-  assert.equal(PresetStore.PRESETS_BACKUP_FILENAME, "who-let-the-dock-bar-presets.json.bak");
+  assert.equal(PresetStore.PRESETS_FILENAME, "presets.json");
+  assert.equal(PresetStore.PRESETS_BACKUP_FILENAME, "presets.json.bak");
+  assert.equal(PresetStore.LEGACY_PRESETS_FILENAME, "who-let-the-dock-bar-presets.json");
+  assert.equal(PresetStore.LEGACY_PRESETS_BACKUP_FILENAME, "who-let-the-dock-bar-presets.json.bak");
 
   // Clean serialized library has zero warnings and zero dropped entries.
   const { cfg: studioCfg } = buildSampleStudioConfig();
