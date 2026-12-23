@@ -1075,6 +1075,8 @@ Item {
   // read-only fallback when the main JSON is corrupted or unreadable.
   property var dockBarConfig: ConfigStore.defaults()
   property bool studioStorageReady: false
+  property bool dockBarConfigBrokenLink: false
+  property bool dockBarBackupBrokenLink: false
   property bool dockBarConfigLoaded: false
   property bool dockBarConfigLoadFailed: false
   property bool dockBarConfigSanitized: false
@@ -1092,35 +1094,78 @@ Item {
   readonly property string dockBarConfigPath: studioConfigDir + "/" + ConfigStore.CONFIG_FILENAME
   readonly property string dockBarBackupPath: studioConfigDir + "/" + ConfigStore.BACKUP_FILENAME
 
-  // Ensures ~/.config/omarchy/omarchy-studio exists and atomically migrates
-  // any legacy ~/.config/omarchy/who-let-the-dock-bar*.json(.bak) files once
-  // without ever overwriting existing files inside the Studio folder.
+  // Ensures ~/.config/omarchy/omarchy-studio exists and safely migrates any
+  // legacy ~/.config/omarchy/who-let-the-dock-bar*.json(.bak) files once.
+  // Plain regular files move atomically; legacy symlinks are never moved into
+  // the new folder (valid regular-file links materialize as standalone regular
+  // files while leaving the legacy symlink untouched), and dangling destination
+  // symlinks are flagged so automatic startup writes never follow them.
   Process {
     id: studioStorageInitProc
-    running: true
-    command: [
-      "sh", "-c",
-      "dir=\"$1\"; old=\"$2\"; mkdir -p -- \"$dir\" || exit 1; " +
-      "migrate() { [ -f \"$1\" ] && [ ! -e \"$2\" ] && mv -n -- \"$1\" \"$2\" 2>/dev/null || true; }; " +
-      "migrate \"$old/$3\" \"$dir/$4\"; " +
-      "migrate \"$old/$5\" \"$dir/$6\"; " +
-      "migrate \"$old/$7\" \"$dir/$8\"; " +
-      "migrate \"$old/$9\" \"$dir/${10}\"",
-      "sh",
+    property string outputText: ""
+    property int exitCode: -1
+    property bool streamDone: false
+    property bool exitedDone: false
+    command: ConfigStore.buildStorageMigrationArgv(
       root.studioConfigDir,
       root.omarchyConfigDir,
-      ConfigStore.LEGACY_CONFIG_FILENAME, ConfigStore.CONFIG_FILENAME,
-      ConfigStore.LEGACY_BACKUP_FILENAME, ConfigStore.BACKUP_FILENAME,
-      PresetStore.LEGACY_PRESETS_FILENAME, PresetStore.PRESETS_FILENAME,
-      PresetStore.LEGACY_PRESETS_BACKUP_FILENAME, PresetStore.PRESETS_BACKUP_FILENAME
-    ]
-    onExited: {
+      [
+        [ConfigStore.LEGACY_CONFIG_FILENAME, ConfigStore.CONFIG_FILENAME],
+        [ConfigStore.LEGACY_BACKUP_FILENAME, ConfigStore.BACKUP_FILENAME],
+        [PresetStore.LEGACY_PRESETS_FILENAME, PresetStore.PRESETS_FILENAME],
+        [PresetStore.LEGACY_PRESETS_BACKUP_FILENAME, PresetStore.PRESETS_BACKUP_FILENAME]
+      ]
+    )
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        studioStorageInitProc.outputText = String(text || "")
+        studioStorageInitProc.streamDone = true
+        studioStorageInitProc.maybeFinalize()
+      }
+    }
+    onExited: function(code) {
+      studioStorageInitProc.exitCode = code
+      studioStorageInitProc.exitedDone = true
+      studioStorageInitProc.maybeFinalize()
+      if (!studioStorageInitProc.streamDone && code === 0) {
+        studioStorageFinalizeFallback.restart()
+      }
+    }
+    function maybeFinalize() {
+      if (!exitedDone) return
+      if (!streamDone && exitCode === 0) return
+      studioStorageFinalizeFallback.stop()
+      if (exitCode !== 0) {
+        root.studioStorageReady = false
+        return
+      }
+      const diag = ConfigStore.parseStorageMigrationOutput(outputText)
+      root.dockBarConfigBrokenLink = diag.configBroken
+      root.dockBarBackupBrokenLink = diag.configBackupBroken
       root.studioStorageReady = true
       if (studioDirWatcher.path !== root.studioConfigDir) {
         studioDirWatcher.path = root.studioConfigDir
       }
+      if (diag.configBroken) {
+        if (!diag.configBackupBroken) dockBarBackupFile.reload()
+        root.dockBarConfigLoadFailed = true
+        if (!root.dockBarConfigLoaded) {
+          if (root.dockBarBackupCfg !== null) {
+            root.dockBarConfig = root.dockBarBackupCfg
+            root.dockBarUsingBackup = true
+          } else {
+            root.dockBarConfig = ConfigStore.defaults()
+            root.dockBarUsingBackup = false
+          }
+          root.dockBarConfigLoaded = true
+        } else {
+          root.dockBarUsingBackup = true
+        }
+        return
+      }
       if (!root.dockBarConfigLoaded || root.dockBarConfigLoadFailed) {
-        dockBarBackupFile.reload()
+        if (!diag.configBackupBroken) dockBarBackupFile.reload()
         dockBarConfigFile.reload()
       } else {
         if (!root.dockBarConfigSanitized) {
@@ -1130,6 +1175,26 @@ Item {
         Qt.callLater(root.scheduleMergedDockSync)
       }
     }
+  }
+
+  Timer {
+    id: studioStorageFinalizeFallback
+    interval: 150
+    repeat: false
+    onTriggered: {
+      studioStorageInitProc.streamDone = true
+      studioStorageInitProc.maybeFinalize()
+    }
+  }
+
+  function runStudioStorageInit() {
+    if (studioStorageInitProc.running) return
+    studioStorageFinalizeFallback.stop()
+    studioStorageInitProc.outputText = ""
+    studioStorageInitProc.exitCode = -1
+    studioStorageInitProc.streamDone = false
+    studioStorageInitProc.exitedDone = false
+    studioStorageInitProc.running = true
   }
 
   FileView {
@@ -1215,7 +1280,7 @@ Item {
   }
 
   function maybeSyncDockBarBackup(cfg) {
-    if (!root.studioStorageReady) return
+    if (!root.studioStorageReady || root.dockBarBackupBrokenLink) return
     const ser = ConfigStore.serializeResult(cfg)
     if (!ser.ok) return
     root.dockBarBackupCfg = ser.config
@@ -1226,9 +1291,10 @@ Item {
 
   function persistDockBarConfig(nextCfg) {
     // Never overwrite an existing config file on disk while initial loading
-    // or storage directory migration has not completed, or after a read/parse
-    // error, and reject oversized writes rather than dropping settings.
-    if (!root.studioStorageReady || !root.dockBarConfigLoaded || root.dockBarConfigLoadFailed) return false
+    // or storage directory migration has not completed, after a read/parse
+    // error, or when the target path is a broken symlink; reject oversized
+    // writes rather than dropping settings.
+    if (!root.studioStorageReady || !root.dockBarConfigLoaded || root.dockBarConfigLoadFailed || root.dockBarConfigBrokenLink) return false
     const res = ConfigStore.serializeResult(nextCfg)
     if (!res.ok) return false
     root.dockBarConfig = res.config
@@ -1239,7 +1305,7 @@ Item {
   }
 
   function maybeSeedSettingsWidget() {
-    if (root.settingsWidgetSeedAttempted || !root.studioStorageReady || !root.dockBarConfigLoaded || root.dockBarConfigLoadFailed) return
+    if (root.settingsWidgetSeedAttempted || !root.studioStorageReady || !root.dockBarConfigLoaded || root.dockBarConfigLoadFailed || root.dockBarConfigBrokenLink) return
     if (root.dockBarConfig && root.dockBarConfig.settingsWidgetSeeded) {
       root.settingsWidgetSeedAttempted = true
       return
@@ -1330,6 +1396,7 @@ Item {
         }
         return
       }
+      root.dockBarConfigBrokenLink = false
       root.dockBarConfigLoadFailed = false
       root.dockBarUsingBackup = false
       root.dockBarConfigSanitized = res.sanitized
@@ -1349,7 +1416,7 @@ Item {
       Qt.callLater(root.scheduleMergedDockSync)
     }
     onLoadFailed: function(error) {
-      const isMissing = (error === FileViewError.FileNotFound)
+      const isMissing = (error === FileViewError.FileNotFound) && !root.dockBarConfigBrokenLink
       if (!isMissing) {
         // Existing file could not be read (permission/IO error): preserve it
         // on disk and run from last-known-good backup/memory until fixed.
@@ -1371,6 +1438,7 @@ Item {
       // Wait for one-time directory creation & legacy migration before
       // treating a missing new path as a fresh installation.
       if (!root.studioStorageReady) return
+      root.dockBarConfigBrokenLink = false
       root.dockBarConfigLoadFailed = false
       root.dockBarUsingBackup = false
       root.dockBarConfigSanitized = false
@@ -1390,7 +1458,13 @@ Item {
     watchChanges: true
     preload: false
     printErrors: false
-    onFileChanged: dockBarConfigFile.reload()
+    onFileChanged: {
+      if (root.dockBarConfigBrokenLink || root.dockBarBackupBrokenLink) {
+        root.runStudioStorageInit()
+      } else {
+        dockBarConfigFile.reload()
+      }
+    }
   }
 
   function openSettings(islandId) {
@@ -1918,6 +1992,7 @@ Item {
   }
 
   Component.onCompleted: {
+    root.runStudioStorageInit()
     applyBarConfig()
     syncTimedHideTimer()
   }

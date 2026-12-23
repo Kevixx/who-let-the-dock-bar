@@ -30,6 +30,8 @@ Item {
   property var cfg: ConfigStore.defaults()
   property bool configLoaded: false
   property bool configLoadFailed: false
+  property bool configBrokenLink: false
+  property bool configBackupBrokenLink: false
   property string configLoadErrorCode: ""
   property bool configUsingBackup: false
   property bool configBackupAvailable: false
@@ -43,6 +45,8 @@ Item {
   property var presetsLibrary: PresetStore.emptyLibrary()
   property bool presetsLoaded: false
   property bool presetsLoadFailed: false
+  property bool presetsBrokenLink: false
+  property bool presetsBackupBrokenLink: false
   property string presetsLoadErrorCode: ""
   property bool presetsUsingBackup: false
   property bool presetsBackupAvailable: false
@@ -513,36 +517,118 @@ Item {
     }
   }
 
-  // Ensures ~/.config/omarchy/omarchy-studio exists and atomically migrates
+  // Ensures ~/.config/omarchy/omarchy-studio exists and safely migrates any
   // legacy ~/.config/omarchy/who-let-the-dock-bar*.json(.bak) files once
-  // before loading or writing.
+  // without relocating symlinks, while flagging any dangling destination links.
   Process {
     id: studioStorageInitProc
-    running: true
-    command: [
-      "sh", "-c",
-      "dir=\"$1\"; old=\"$2\"; mkdir -p -- \"$dir\" || exit 1; " +
-      "migrate() { [ -f \"$1\" ] && [ ! -e \"$2\" ] && mv -n -- \"$1\" \"$2\" 2>/dev/null || true; }; " +
-      "migrate \"$old/$3\" \"$dir/$4\"; " +
-      "migrate \"$old/$5\" \"$dir/$6\"; " +
-      "migrate \"$old/$7\" \"$dir/$8\"; " +
-      "migrate \"$old/$9\" \"$dir/${10}\"",
-      "sh",
+    property string outputText: ""
+    property int exitCode: -1
+    property bool streamDone: false
+    property bool exitedDone: false
+    command: ConfigStore.buildStorageMigrationArgv(
       root.studioConfigDir,
       root.omarchyConfigDir,
-      ConfigStore.LEGACY_CONFIG_FILENAME, ConfigStore.CONFIG_FILENAME,
-      ConfigStore.LEGACY_BACKUP_FILENAME, ConfigStore.BACKUP_FILENAME,
-      PresetStore.LEGACY_PRESETS_FILENAME, PresetStore.PRESETS_FILENAME,
-      PresetStore.LEGACY_PRESETS_BACKUP_FILENAME, PresetStore.PRESETS_BACKUP_FILENAME
-    ]
-    onExited: {
+      [
+        [ConfigStore.LEGACY_CONFIG_FILENAME, ConfigStore.CONFIG_FILENAME],
+        [ConfigStore.LEGACY_BACKUP_FILENAME, ConfigStore.BACKUP_FILENAME],
+        [PresetStore.LEGACY_PRESETS_FILENAME, PresetStore.PRESETS_FILENAME],
+        [PresetStore.LEGACY_PRESETS_BACKUP_FILENAME, PresetStore.PRESETS_BACKUP_FILENAME]
+      ]
+    )
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        studioStorageInitProc.outputText = String(text || "")
+        studioStorageInitProc.streamDone = true
+        studioStorageInitProc.maybeFinalize()
+      }
+    }
+    onExited: function(code) {
+      studioStorageInitProc.exitCode = code
+      studioStorageInitProc.exitedDone = true
+      studioStorageInitProc.maybeFinalize()
+      if (!studioStorageInitProc.streamDone && code === 0) {
+        studioStorageFinalizeFallback.restart()
+      }
+    }
+    function maybeFinalize() {
+      if (!exitedDone) return
+      if (!streamDone && exitCode === 0) return
+      studioStorageFinalizeFallback.stop()
+      if (exitCode !== 0) {
+        root.studioStorageReady = false
+        return
+      }
+      const diag = ConfigStore.parseStorageMigrationOutput(outputText)
+      root.configBrokenLink = diag.configBroken
+      root.configBackupBrokenLink = diag.configBackupBroken
+      root.presetsBrokenLink = diag.presetsBroken
+      root.presetsBackupBrokenLink = diag.presetsBackupBroken
       root.studioStorageReady = true
-      configBackupFile.reload()
-      configFile.reload()
-      presetsBackupFile.reload()
-      presetsFile.reload()
+      if (!diag.configBackupBroken) configBackupFile.reload()
+      if (!diag.presetsBackupBroken) presetsBackupFile.reload()
+      if (diag.configBroken) {
+        root.configLoadFailed = true
+        root.configLoadErrorCode = "broken_symlink"
+        root.configSanitized = false
+        root.configSanitizedCount = 0
+        if (!root.configLoaded) {
+          if (root.configBackupCfg !== null) {
+            root.cfg = root.configBackupCfg
+            root.configUsingBackup = true
+          } else {
+            root.cfg = ConfigStore.defaults()
+            root.configUsingBackup = false
+          }
+          root.configLoaded = true
+          root.validateSelectedIsland()
+        } else {
+          root.configUsingBackup = true
+        }
+      } else {
+        configFile.reload()
+      }
+      if (diag.presetsBroken) {
+        root.presetsLoadFailed = true
+        root.presetsLoadErrorCode = "broken_symlink"
+        root.presetsSanitized = false
+        root.presetsDroppedCount = 0
+        if (root.presetsBackupLibrary !== null) {
+          root.presetsLibrary = root.presetsBackupLibrary
+          root.presetsUsingBackup = true
+        } else if (!root.presetsLoaded) {
+          root.presetsLibrary = PresetStore.emptyLibrary()
+          root.presetsUsingBackup = false
+        }
+        root.presetsLoaded = true
+      } else {
+        presetsFile.reload()
+      }
     }
   }
+
+  Timer {
+    id: studioStorageFinalizeFallback
+    interval: 150
+    repeat: false
+    onTriggered: {
+      studioStorageInitProc.streamDone = true
+      studioStorageInitProc.maybeFinalize()
+    }
+  }
+
+  function runStudioStorageInit() {
+    if (studioStorageInitProc.running) return
+    studioStorageFinalizeFallback.stop()
+    studioStorageInitProc.outputText = ""
+    studioStorageInitProc.exitCode = -1
+    studioStorageInitProc.streamDone = false
+    studioStorageInitProc.exitedDone = false
+    studioStorageInitProc.running = true
+  }
+
+  Component.onCompleted: root.runStudioStorageInit()
 
   FileView {
     id: configBackupFile
@@ -602,6 +688,7 @@ Item {
         }
         return
       }
+      root.configBrokenLink = false
       root.configLoadFailed = false
       root.configLoadErrorCode = ""
       root.configUsingBackup = false
@@ -617,10 +704,10 @@ Item {
       root.validateSelectedIsland()
     }
     onLoadFailed: function(error) {
-      const isMissing = (error === FileViewError.FileNotFound)
+      const isMissing = (error === FileViewError.FileNotFound) && !root.configBrokenLink
       if (!isMissing) {
         root.configLoadFailed = true
-        root.configLoadErrorCode = "read_error"
+        root.configLoadErrorCode = root.configBrokenLink ? "broken_symlink" : "read_error"
         root.configSanitized = false
         root.configSanitizedCount = 0
         if (!root.configLoaded) {
@@ -639,6 +726,7 @@ Item {
         return
       }
       if (!root.studioStorageReady) return
+      root.configBrokenLink = false
       root.configLoadFailed = false
       root.configLoadErrorCode = ""
       root.configUsingBackup = false
@@ -703,6 +791,7 @@ Item {
         root.presetsLoaded = true
         return
       }
+      root.presetsBrokenLink = false
       root.presetsLoadFailed = false
       root.presetsLoadErrorCode = ""
       root.presetsUsingBackup = false
@@ -717,10 +806,10 @@ Item {
       }
     }
     onLoadFailed: function(error) {
-      const isMissing = (error === FileViewError.FileNotFound)
+      const isMissing = (error === FileViewError.FileNotFound) && !root.presetsBrokenLink
       if (!isMissing) {
         root.presetsLoadFailed = true
-        root.presetsLoadErrorCode = "read_error"
+        root.presetsLoadErrorCode = root.presetsBrokenLink ? "broken_symlink" : "read_error"
         root.presetsSanitized = false
         root.presetsDroppedCount = 0
         if (root.presetsBackupLibrary !== null) {
@@ -734,6 +823,7 @@ Item {
         return
       }
       if (!root.studioStorageReady) return
+      root.presetsBrokenLink = false
       root.presetsLoadFailed = false
       root.presetsLoadErrorCode = ""
       root.presetsUsingBackup = false
@@ -1137,11 +1227,12 @@ Item {
     if (code === "too_large") return strings.t("files.err.tooLarge").arg(limitLabel)
     if (code === "empty") return strings.t("files.err.empty")
     if (code === "read_error") return strings.t("files.err.readError")
+    if (code === "broken_symlink") return strings.t("files.err.brokenSymlink")
     return strings.t("files.err.generic")
   }
 
   function maybeSyncConfigBackup(serializedText, normCfg) {
-    if (!root.studioStorageReady || !serializedText || !normCfg) return
+    if (!root.studioStorageReady || root.configBackupBrokenLink || !serializedText || !normCfg) return
     root.configBackupCfg = normCfg
     root.configBackupAvailable = true
     if (serializedText === root.lastSyncedConfigBackupText) return
@@ -1150,7 +1241,7 @@ Item {
   }
 
   function maybeSyncPresetsBackup(serializedText, normLib) {
-    if (!root.studioStorageReady || !serializedText || !normLib) return
+    if (!root.studioStorageReady || root.presetsBackupBrokenLink || !serializedText || !normLib) return
     root.presetsBackupLibrary = normLib
     root.presetsBackupAvailable = true
     if (serializedText === root.lastSyncedPresetsBackupText) return
@@ -1179,11 +1270,20 @@ Item {
   function reloadConfigFile() {
     root.filesFeedback = ""
     root.filesFeedbackError = false
+    if (!root.studioStorageReady || root.configBrokenLink || root.configBackupBrokenLink) {
+      root.runStudioStorageInit()
+      return
+    }
     configBackupFile.reload()
     configFile.reload()
   }
 
   function restoreConfigFromBackup() {
+    if (root.configBrokenLink) {
+      root.filesFeedback = strings.t("files.err.brokenSymlinkActionBlocked").arg(root.configDisplayPath)
+      root.filesFeedbackError = true
+      return
+    }
     if (!root.configBackupAvailable || !root.configBackupCfg) return
     const ser = ConfigStore.serializeResult(root.configBackupCfg)
     if (!ser.ok) {
@@ -1216,6 +1316,11 @@ Item {
   }
 
   function forceResetConfigDefaults() {
+    if (root.configBrokenLink) {
+      root.filesFeedback = strings.t("files.err.brokenSymlinkActionBlocked").arg(root.configDisplayPath)
+      root.filesFeedbackError = true
+      return
+    }
     const ser = ConfigStore.serializeResult(ConfigStore.defaults())
     if (!ser.ok) return
     root.configSaveError = ""
@@ -1238,11 +1343,22 @@ Item {
   function reloadPresetsFile() {
     root.filesFeedback = ""
     root.filesFeedbackError = false
+    if (!root.studioStorageReady || root.presetsBrokenLink || root.presetsBackupBrokenLink) {
+      root.runStudioStorageInit()
+      return
+    }
     presetsBackupFile.reload()
     presetsFile.reload()
   }
 
   function restorePresetsFromBackup() {
+    if (root.presetsBrokenLink) {
+      root.filesFeedback = strings.t("files.err.brokenSymlinkActionBlocked").arg(root.presetsDisplayPath)
+      root.filesFeedbackError = true
+      root.presetsStatus = root.filesFeedback
+      root.presetsStatusError = true
+      return
+    }
     if (!root.presetsBackupAvailable || !root.presetsBackupLibrary) return
     const ser = PresetStore.serializeLibraryResult(root.presetsBackupLibrary, ConfigStore)
     if (!ser.ok) {
@@ -1277,6 +1393,13 @@ Item {
   }
 
   function forceResetPresetsLibrary() {
+    if (root.presetsBrokenLink) {
+      root.filesFeedback = strings.t("files.err.brokenSymlinkActionBlocked").arg(root.presetsDisplayPath)
+      root.filesFeedbackError = true
+      root.presetsStatus = root.filesFeedback
+      root.presetsStatusError = true
+      return
+    }
     const empty = PresetStore.emptyLibrary()
     const ser = PresetStore.serializeLibraryResult(empty, ConfigStore)
     if (!ser.ok) return
@@ -1324,7 +1447,7 @@ Item {
   }
 
   function saveConfig(next) {
-    if (!root.studioStorageReady || !root.configLoaded || root.configLoadFailed) return false
+    if (!root.studioStorageReady || !root.configLoaded || root.configLoadFailed || root.configBrokenLink) return false
     const res = ConfigStore.serializeResult(next)
     if (!res.ok) {
       root.configSaveError = strings.t("configSaveTooLargeError")
@@ -1586,7 +1709,7 @@ Item {
   }
 
   function savePresetsLibrary(nextLib) {
-    if (!root.studioStorageReady || !root.presetsLoaded || root.presetsLoadFailed) return false
+    if (!root.studioStorageReady || !root.presetsLoaded || root.presetsLoadFailed || root.presetsBrokenLink) return false
     const ser = PresetStore.serializeLibraryResult(nextLib, ConfigStore)
     if (!ser.ok) {
       root.presetsStatus = strings.t("presets.errorTooLarge")
@@ -2337,13 +2460,14 @@ Item {
         }
       } catch (e) {}
     }
-    if (root.studioStorageReady) {
+    if (root.studioStorageReady && !root.configBrokenLink && !root.configBackupBrokenLink
+        && !root.presetsBrokenLink && !root.presetsBackupBrokenLink) {
       configBackupFile.reload()
       configFile.reload()
       presetsBackupFile.reload()
       presetsFile.reload()
-    } else if (!studioStorageInitProc.running) {
-      studioStorageInitProc.running = true
+    } else {
+      root.runStudioStorageInit()
     }
     shellConfigFile.reload()
     bindingsFile.reload()

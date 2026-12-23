@@ -1,5 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { loadLib } from "./load-lib.mjs";
 
 const ConfigStore = loadLib("ConfigStore.js");
@@ -1996,4 +2000,122 @@ test("multi-island batch mutations update only selected islands and preserve uns
   assert.deepEqual(ConfigStore.findIsland(reset, c2.island.id).style, {});
   assert.deepEqual(ConfigStore.findIsland(reset, c3.island.id).style, {});
   assert.equal(reset.mainStyle.borderStyle, "solid");
+});
+
+test("storage migration never relocates legacy symlinks, materializes regular copies safely, and flags dangling destination links", () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "omarchy-studio-mig-"));
+  try {
+    const legacyDir = path.join(tmpRoot, "omarchy");
+    const studioDir = path.join(legacyDir, ConfigStore.STUDIO_DIRNAME);
+    fs.mkdirSync(legacyDir, { recursive: true });
+
+    const pairs = [
+      [ConfigStore.LEGACY_CONFIG_FILENAME, ConfigStore.CONFIG_FILENAME],
+      [ConfigStore.LEGACY_BACKUP_FILENAME, ConfigStore.BACKUP_FILENAME],
+      ["who-let-the-dock-bar-presets.json", "presets.json"],
+      ["who-let-the-dock-bar-presets.json.bak", "presets.json.bak"]
+    ];
+
+    const runMigration = (targetStudio, targetLegacy) => {
+      const argv = ConfigStore.buildStorageMigrationArgv(targetStudio, targetLegacy, pairs);
+      const res = spawnSync(argv[0], argv.slice(1), { encoding: "utf8" });
+      assert.equal(res.status, 0, `Migration script failed: ${res.stderr}`);
+      return ConfigStore.parseStorageMigrationOutput(res.stdout);
+    };
+
+    // 1. Legacy relative symlink (`../shared.json`) alongside an unrelated file
+    //    at `omarchy/shared.json` (which a relocated `../shared.json` WOULD point to!).
+    const realRelTarget = path.join(tmpRoot, "shared.json");
+    const unrelatedSibling = path.join(legacyDir, "shared.json");
+    const origConfigJson = JSON.stringify({ version: 2, visibilityMode: "hover" }) + "\n";
+    fs.writeFileSync(realRelTarget, origConfigJson, "utf8");
+    fs.writeFileSync(unrelatedSibling, "UNRELATED-DO-NOT-TOUCH\n", "utf8");
+    fs.symlinkSync("../shared.json", path.join(legacyDir, ConfigStore.LEGACY_CONFIG_FILENAME));
+
+    // 2. Legacy absolute symlink -> backup file.
+    const realAbsTarget = path.join(tmpRoot, "abs-backup.json");
+    const absBackupJson = JSON.stringify({ version: 2, visibilityMode: "timed" }) + "\n";
+    fs.writeFileSync(realAbsTarget, absBackupJson, "utf8");
+    fs.symlinkSync(realAbsTarget, path.join(legacyDir, ConfigStore.LEGACY_BACKUP_FILENAME));
+
+    // 3. Plain regular legacy file -> presets.json (should move atomically & remove legacy path).
+    const presetsJson = JSON.stringify({ version: 1, presets: [] }) + "\n";
+    fs.writeFileSync(path.join(legacyDir, "who-let-the-dock-bar-presets.json"), presetsJson, "utf8");
+
+    // 4. Dangling legacy relative symlink -> presets.json.bak (must be skipped completely).
+    fs.symlinkSync("../does-not-exist.json", path.join(legacyDir, "who-let-the-dock-bar-presets.json.bak"));
+
+    const diag1 = runMigration(studioDir, legacyDir);
+    assert.equal(diag1.configBroken, false);
+    assert.equal(diag1.configBackupBroken, false);
+    assert.equal(diag1.presetsBroken, false);
+    assert.equal(diag1.presetsBackupBroken, false);
+
+    // Relative symlink: legacy link stayed untouched, destination is a plain regular file (NOT a symlink).
+    const newConfigPath = path.join(studioDir, ConfigStore.CONFIG_FILENAME);
+    assert.equal(fs.lstatSync(path.join(legacyDir, ConfigStore.LEGACY_CONFIG_FILENAME)).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(newConfigPath).isSymbolicLink(), false);
+    assert.equal(fs.lstatSync(newConfigPath).isFile(), true);
+    assert.equal(fs.readFileSync(newConfigPath, "utf8"), origConfigJson);
+
+    // Writing to the migrated config.json never touches either the original target or the unrelated sibling!
+    fs.writeFileSync(newConfigPath, '{"version":2,"settingsWidgetSeeded":true}\n', "utf8");
+    assert.equal(fs.readFileSync(realRelTarget, "utf8"), origConfigJson);
+    assert.equal(fs.readFileSync(unrelatedSibling, "utf8"), "UNRELATED-DO-NOT-TOUCH\n");
+
+    // Absolute symlink: materialized as standalone regular file; legacy symlink stays untouched.
+    const newBackupPath = path.join(studioDir, ConfigStore.BACKUP_FILENAME);
+    assert.equal(fs.lstatSync(path.join(legacyDir, ConfigStore.LEGACY_BACKUP_FILENAME)).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(newBackupPath).isSymbolicLink(), false);
+    assert.equal(fs.readFileSync(newBackupPath, "utf8"), absBackupJson);
+    fs.writeFileSync(newBackupPath, '{"version":2}\n', "utf8");
+    assert.equal(fs.readFileSync(realAbsTarget, "utf8"), absBackupJson);
+
+    // Plain regular legacy file moved cleanly out of legacyDir into studioDir.
+    const newPresetsPath = path.join(studioDir, "presets.json");
+    assert.equal(fs.existsSync(path.join(legacyDir, "who-let-the-dock-bar-presets.json")), false);
+    assert.equal(fs.lstatSync(newPresetsPath).isFile(), true);
+    assert.equal(fs.readFileSync(newPresetsPath, "utf8"), presetsJson);
+
+    // Dangling legacy symlink was NOT moved or materialized into studioDir.
+    const newPresetsBakPath = path.join(studioDir, "presets.json.bak");
+    assert.equal(fs.existsSync(newPresetsBakPath), false);
+    assert.throws(() => fs.lstatSync(newPresetsBakPath));
+    assert.equal(fs.lstatSync(path.join(legacyDir, "who-let-the-dock-bar-presets.json.bak")).isSymbolicLink(), true);
+
+    // Re-running migration never overwrites existing studio files or leaves temp files behind.
+    runMigration(studioDir, legacyDir);
+    assert.equal(fs.readFileSync(newConfigPath, "utf8"), '{"version":2,"settingsWidgetSeeded":true}\n');
+    const leftoverTemps = fs.readdirSync(studioDir).filter((n) => n.startsWith(".migrate."));
+    assert.deepEqual(leftoverTemps, []);
+
+    // 5. Edge cases in a second directory: oversized symlink target, directory symlink target,
+    //    and pre-existing dangling destination symlink reported cleanly as broken.
+    const legacyDir2 = path.join(tmpRoot, "omarchy2");
+    const studioDir2 = path.join(legacyDir2, ConfigStore.STUDIO_DIRNAME);
+    fs.mkdirSync(studioDir2, { recursive: true });
+
+    const hugeFile = path.join(tmpRoot, "huge.json");
+    fs.writeFileSync(hugeFile, "a".repeat(ConfigStore.STORAGE_MIGRATION_MAX_BYTES + 100), "utf8");
+    fs.symlinkSync(hugeFile, path.join(legacyDir2, ConfigStore.LEGACY_BACKUP_FILENAME));
+
+    const dirTarget = path.join(tmpRoot, "a-dir");
+    fs.mkdirSync(dirTarget);
+    fs.symlinkSync(dirTarget, path.join(legacyDir2, "who-let-the-dock-bar-presets.json"));
+
+    // Pre-existing dangling symlink at destination config.json (must NOT be overwritten and MUST be flagged).
+    fs.symlinkSync("../unrelated-missing.json", path.join(studioDir2, ConfigStore.CONFIG_FILENAME));
+    fs.writeFileSync(path.join(legacyDir2, ConfigStore.LEGACY_CONFIG_FILENAME), origConfigJson, "utf8");
+
+    const diag2 = runMigration(studioDir2, legacyDir2);
+    assert.equal(diag2.configBroken, true);
+    assert.equal(diag2.configBackupBroken, false);
+    assert.equal(diag2.presetsBroken, false);
+    assert.equal(fs.lstatSync(path.join(studioDir2, ConfigStore.CONFIG_FILENAME)).isSymbolicLink(), true);
+    assert.equal(fs.existsSync(path.join(legacyDir2, ConfigStore.LEGACY_CONFIG_FILENAME)), true);
+    assert.equal(fs.existsSync(path.join(studioDir2, ConfigStore.BACKUP_FILENAME)), false);
+    assert.equal(fs.existsSync(path.join(studioDir2, "presets.json")), false);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });
