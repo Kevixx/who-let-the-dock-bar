@@ -1075,7 +1075,9 @@ Item {
   // read-only fallback when the main JSON is corrupted or unreadable.
   property var dockBarConfig: ConfigStore.defaults()
   property bool studioStorageReady: false
+  property bool dockBarConfigSymlink: false
   property bool dockBarConfigBrokenLink: false
+  property bool dockBarBackupSymlink: false
   property bool dockBarBackupBrokenLink: false
   property bool dockBarConfigLoaded: false
   property bool dockBarConfigLoadFailed: false
@@ -1141,7 +1143,9 @@ Item {
         return
       }
       const diag = ConfigStore.parseStorageMigrationOutput(outputText)
+      root.dockBarConfigSymlink = diag.configSymlink
       root.dockBarConfigBrokenLink = diag.configBroken
+      root.dockBarBackupSymlink = diag.configBackupSymlink
       root.dockBarBackupBrokenLink = diag.configBackupBroken
       root.studioStorageReady = true
       if (studioDirWatcher.path !== root.studioConfigDir) {
@@ -1168,12 +1172,31 @@ Item {
         if (!diag.configBackupBroken) dockBarBackupFile.reload()
         dockBarConfigFile.reload()
       } else {
-        if (!root.dockBarConfigSanitized) {
+        if (!root.dockBarConfigSanitized && !diag.configSymlink) {
           root.maybeSyncDockBarBackup(root.dockBarConfig)
         }
-        Qt.callLater(root.maybeSeedSettingsWidget)
-        Qt.callLater(root.scheduleMergedDockSync)
+        if (!diag.configSymlink) {
+          Qt.callLater(root.maybeSeedSettingsWidget)
+          Qt.callLater(root.scheduleMergedDockSync)
+        }
       }
+    }
+  }
+
+  SafeFileWriter {
+    id: dockBarConfigWriter
+    targetPath: root.dockBarConfigPath
+    onSymlinkRejected: {
+      root.dockBarConfigSymlink = true
+    }
+  }
+
+  SafeFileWriter {
+    id: dockBarBackupWriter
+    targetPath: root.dockBarBackupPath
+    onSymlinkRejected: {
+      root.dockBarBackupSymlink = true
+      root.lastSyncedBackupText = ""
     }
   }
 
@@ -1280,32 +1303,32 @@ Item {
   }
 
   function maybeSyncDockBarBackup(cfg) {
-    if (!root.studioStorageReady || root.dockBarBackupBrokenLink) return
+    if (!root.studioStorageReady || root.dockBarBackupSymlink || root.dockBarBackupBrokenLink) return
     const ser = ConfigStore.serializeResult(cfg)
     if (!ser.ok) return
     root.dockBarBackupCfg = ser.config
     if (ser.text === root.lastSyncedBackupText) return
     root.lastSyncedBackupText = ser.text
-    dockBarBackupFile.setText(ser.text)
+    dockBarBackupWriter.writeText(ser.text, false)
   }
 
   function persistDockBarConfig(nextCfg) {
     // Never overwrite an existing config file on disk while initial loading
     // or storage directory migration has not completed, after a read/parse
-    // error, or when the target path is a broken symlink; reject oversized
-    // writes rather than dropping settings.
-    if (!root.studioStorageReady || !root.dockBarConfigLoaded || root.dockBarConfigLoadFailed || root.dockBarConfigBrokenLink) return false
+    // error, or when the target path is any symlink (live or broken); reject
+    // oversized writes rather than dropping settings.
+    if (!root.studioStorageReady || !root.dockBarConfigLoaded || root.dockBarConfigLoadFailed || root.dockBarConfigSymlink || root.dockBarConfigBrokenLink) return false
     const res = ConfigStore.serializeResult(nextCfg)
     if (!res.ok) return false
     root.dockBarConfig = res.config
     root.dockBarConfigSanitized = false
-    dockBarConfigFile.setText(res.text)
+    dockBarConfigWriter.writeText(res.text, false)
     root.maybeSyncDockBarBackup(res.config)
     return true
   }
 
   function maybeSeedSettingsWidget() {
-    if (root.settingsWidgetSeedAttempted || !root.studioStorageReady || !root.dockBarConfigLoaded || root.dockBarConfigLoadFailed || root.dockBarConfigBrokenLink) return
+    if (root.settingsWidgetSeedAttempted || !root.studioStorageReady || !root.dockBarConfigLoaded || root.dockBarConfigLoadFailed || root.dockBarConfigSymlink || root.dockBarConfigBrokenLink) return
     if (root.dockBarConfig && root.dockBarConfig.settingsWidgetSeeded) {
       root.settingsWidgetSeedAttempted = true
       return
@@ -1408,12 +1431,14 @@ Item {
       root.dockBarConfig = res.config
       root.dockBarConfigLoaded = true
       // Keep the previous clean .bak untouched if manual edits required
-      // sanitization, so the user can still restore their clean backup.
-      if (!res.sanitized) {
+      // sanitization or if config.json is a symlink.
+      if (!res.sanitized && !root.dockBarConfigSymlink) {
         root.maybeSyncDockBarBackup(res.config)
       }
-      Qt.callLater(root.maybeSeedSettingsWidget)
-      Qt.callLater(root.scheduleMergedDockSync)
+      if (!root.dockBarConfigSymlink) {
+        Qt.callLater(root.maybeSeedSettingsWidget)
+        Qt.callLater(root.scheduleMergedDockSync)
+      }
     }
     onLoadFailed: function(error) {
       const isMissing = (error === FileViewError.FileNotFound) && !root.dockBarConfigBrokenLink
@@ -1459,7 +1484,7 @@ Item {
     preload: false
     printErrors: false
     onFileChanged: {
-      if (root.dockBarConfigBrokenLink || root.dockBarBackupBrokenLink) {
+      if (root.dockBarConfigSymlink || root.dockBarConfigBrokenLink || root.dockBarBackupSymlink || root.dockBarBackupBrokenLink) {
         root.runStudioStorageInit()
       } else {
         dockBarConfigFile.reload()

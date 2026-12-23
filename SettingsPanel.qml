@@ -30,7 +30,9 @@ Item {
   property var cfg: ConfigStore.defaults()
   property bool configLoaded: false
   property bool configLoadFailed: false
+  property bool configSymlink: false
   property bool configBrokenLink: false
+  property bool configBackupSymlink: false
   property bool configBackupBrokenLink: false
   property string configLoadErrorCode: ""
   property bool configUsingBackup: false
@@ -45,7 +47,9 @@ Item {
   property var presetsLibrary: PresetStore.emptyLibrary()
   property bool presetsLoaded: false
   property bool presetsLoadFailed: false
+  property bool presetsSymlink: false
   property bool presetsBrokenLink: false
+  property bool presetsBackupSymlink: false
   property bool presetsBackupBrokenLink: false
   property string presetsLoadErrorCode: ""
   property bool presetsUsingBackup: false
@@ -64,8 +68,13 @@ Item {
   property bool lastRepairUsedFallback: false
   property string filesFeedback: ""
   property bool filesFeedbackError: false
+  readonly property bool hasAnySymlinkIssue: configSymlink
+    || configBackupSymlink
+    || presetsSymlink
+    || presetsBackupSymlink
   readonly property bool hasAnyFileIssue: configLoadFailed
     || presetsLoadFailed
+    || hasAnySymlinkIssue
     || bindingsLoadState === "error"
     || (bindingsLoadState === "loaded" && bindingsInspection && !bindingsInspection.ok)
   onConfigLoadFailedChanged: if (!configLoadFailed) confirmingConfigBannerReset = false
@@ -561,9 +570,13 @@ Item {
         return
       }
       const diag = ConfigStore.parseStorageMigrationOutput(outputText)
+      root.configSymlink = diag.configSymlink
       root.configBrokenLink = diag.configBroken
+      root.configBackupSymlink = diag.configBackupSymlink
       root.configBackupBrokenLink = diag.configBackupBroken
+      root.presetsSymlink = diag.presetsSymlink
       root.presetsBrokenLink = diag.presetsBroken
+      root.presetsBackupSymlink = diag.presetsBackupSymlink
       root.presetsBackupBrokenLink = diag.presetsBackupBroken
       root.studioStorageReady = true
       if (!diag.configBackupBroken) configBackupFile.reload()
@@ -605,6 +618,125 @@ Item {
       } else {
         presetsFile.reload()
       }
+    }
+  }
+
+  SafeFileWriter {
+    id: configWriter
+    targetPath: root.configPath
+    onSymlinkRejected: {
+      root.configSymlink = true
+      root.configSaveError = strings.t("files.err.symlinkSaveBlocked").arg(root.configDisplayPath)
+      root.filesFeedback = root.configSaveError
+      root.filesFeedbackError = true
+    }
+    onWritten: function(replacedSymlink) {
+      if (replacedSymlink) {
+        root.configSymlink = false
+        root.configBrokenLink = false
+        root.configSaveError = ""
+        root.filesFeedback = strings.t("files.configSymlinkRecovered")
+        root.filesFeedbackError = false
+        configFile.reload()
+      }
+    }
+  }
+
+  SafeFileWriter {
+    id: configBackupWriter
+    targetPath: root.configBackupPath
+    onSymlinkRejected: {
+      root.configBackupSymlink = true
+      root.lastSyncedConfigBackupText = ""
+      root.filesFeedback = strings.t("files.err.symlinkSaveBlocked").arg(root.configBackupDisplayPath)
+      root.filesFeedbackError = true
+    }
+    onWritten: function(replacedSymlink) {
+      if (replacedSymlink) {
+        root.configBackupSymlink = false
+        root.configBackupBrokenLink = false
+        root.filesFeedback = strings.t("files.configBackupSymlinkRecovered")
+        root.filesFeedbackError = false
+        configBackupFile.reload()
+      }
+    }
+  }
+
+  SafeFileWriter {
+    id: presetsWriter
+    targetPath: root.presetsPath
+    onSymlinkRejected: {
+      root.presetsSymlink = true
+      root.presetsStatus = strings.t("files.err.symlinkSaveBlocked").arg(root.presetsDisplayPath)
+      root.presetsStatusError = true
+      root.filesFeedback = root.presetsStatus
+      root.filesFeedbackError = true
+    }
+    onWritten: function(replacedSymlink) {
+      if (replacedSymlink) {
+        root.presetsSymlink = false
+        root.presetsBrokenLink = false
+        root.presetsStatus = strings.t("files.presetsSymlinkRecovered")
+        root.presetsStatusError = false
+        root.filesFeedback = root.presetsStatus
+        root.filesFeedbackError = false
+        presetsFile.reload()
+      }
+    }
+    onWriteFailed: {
+      root.presetsStatus = strings.t("presets.errorSaveFailed")
+      root.presetsStatusError = true
+    }
+  }
+
+  SafeFileWriter {
+    id: presetsBackupWriter
+    targetPath: root.presetsBackupPath
+    onSymlinkRejected: {
+      root.presetsBackupSymlink = true
+      root.lastSyncedPresetsBackupText = ""
+      root.filesFeedback = strings.t("files.err.symlinkSaveBlocked").arg(root.presetsBackupDisplayPath)
+      root.filesFeedbackError = true
+    }
+    onWritten: function(replacedSymlink) {
+      if (replacedSymlink) {
+        root.presetsBackupSymlink = false
+        root.presetsBackupBrokenLink = false
+        root.filesFeedback = strings.t("files.presetsBackupSymlinkRecovered")
+        root.filesFeedbackError = false
+        presetsBackupFile.reload()
+      }
+    }
+  }
+
+  Process {
+    id: detachSymlinkProc
+    property string targetKind: ""
+    onExited: function(code) {
+      const kind = targetKind
+      targetKind = ""
+      if (code === 0) {
+        if (kind === "configBackup") {
+          root.configBackupSymlink = false
+          root.configBackupBrokenLink = false
+          root.configBackupAvailable = false
+          root.configBackupCfg = null
+          root.lastSyncedConfigBackupText = ""
+          root.filesFeedback = strings.t("files.configBackupSymlinkDetached")
+          root.filesFeedbackError = false
+        } else if (kind === "presetsBackup") {
+          root.presetsBackupSymlink = false
+          root.presetsBackupBrokenLink = false
+          root.presetsBackupAvailable = false
+          root.presetsBackupLibrary = null
+          root.lastSyncedPresetsBackupText = ""
+          root.filesFeedback = strings.t("files.presetsBackupSymlinkDetached")
+          root.filesFeedbackError = false
+          root.presetsStatus = root.filesFeedback
+          root.presetsStatusError = false
+        }
+      }
+      root.runStudioStorageInit()
     }
   }
 
@@ -696,7 +828,7 @@ Item {
       root.cfg = res.config
       root.configSanitized = res.sanitized
       root.configSanitizedCount = res.sanitizedCount
-      if (!res.sanitized) {
+      if (!res.sanitized && !root.configSymlink) {
         root.configSanitizedDismissed = false
         const ser = ConfigStore.serializeResult(res.config)
         if (ser.ok) root.maybeSyncConfigBackup(ser.text, ser.config)
@@ -799,7 +931,7 @@ Item {
       root.presetsLibrary = res.library
       root.presetsSanitized = res.sanitized
       root.presetsDroppedCount = res.droppedPresets
-      if (!res.sanitized && res.droppedPresets === 0) {
+      if (!res.sanitized && res.droppedPresets === 0 && !root.presetsSymlink) {
         root.presetsSanitizedDismissed = false
         const ser = PresetStore.serializeLibraryResult(res.library, ConfigStore)
         if (ser.ok) root.maybeSyncPresetsBackup(ser.text, res.library)
@@ -1232,21 +1364,21 @@ Item {
   }
 
   function maybeSyncConfigBackup(serializedText, normCfg) {
-    if (!root.studioStorageReady || root.configBackupBrokenLink || !serializedText || !normCfg) return
+    if (!root.studioStorageReady || root.configBackupSymlink || root.configBackupBrokenLink || !serializedText || !normCfg) return
     root.configBackupCfg = normCfg
     root.configBackupAvailable = true
     if (serializedText === root.lastSyncedConfigBackupText) return
     root.lastSyncedConfigBackupText = serializedText
-    Qt.callLater(function() { configBackupFile.setText(serializedText) })
+    configBackupWriter.writeText(serializedText, false)
   }
 
   function maybeSyncPresetsBackup(serializedText, normLib) {
-    if (!root.studioStorageReady || root.presetsBackupBrokenLink || !serializedText || !normLib) return
+    if (!root.studioStorageReady || root.presetsBackupSymlink || root.presetsBackupBrokenLink || !serializedText || !normLib) return
     root.presetsBackupLibrary = normLib
     root.presetsBackupAvailable = true
     if (serializedText === root.lastSyncedPresetsBackupText) return
     root.lastSyncedPresetsBackupText = serializedText
-    Qt.callLater(function() { presetsBackupFile.setText(serializedText) })
+    presetsBackupWriter.writeText(serializedText, false)
   }
 
   function copyPathToClipboard(absPath, label) {
@@ -1270,17 +1402,60 @@ Item {
   function reloadConfigFile() {
     root.filesFeedback = ""
     root.filesFeedbackError = false
-    if (!root.studioStorageReady || root.configBrokenLink || root.configBackupBrokenLink) {
-      root.runStudioStorageInit()
+    root.runStudioStorageInit()
+  }
+
+  function recoverConfigSymlink(sourceMode) {
+    if (!root.configSymlink) return
+    const mode = String(sourceMode || "current")
+    let sourceCfg = ConfigStore.defaults()
+    if (mode === "current" && !root.configLoadFailed && root.configLoaded) {
+      sourceCfg = root.cfg
+    } else if (mode === "backup" && root.configBackupAvailable && root.configBackupCfg) {
+      sourceCfg = root.configBackupCfg
+    }
+    const ser = ConfigStore.serializeResult(sourceCfg)
+    if (!ser.ok) {
+      root.configSaveError = strings.t("configSaveTooLargeError")
       return
     }
-    configBackupFile.reload()
-    configFile.reload()
+    root.configSaveError = ""
+    root.configLoadFailed = false
+    root.configLoadErrorCode = ""
+    root.configUsingBackup = false
+    root.configSanitized = false
+    root.configSanitizedCount = 0
+    root.configSanitizedDismissed = false
+    root.confirmingConfigBannerReset = false
+    root.cfg = ser.config
+    root.configLoaded = true
+    if (mode === "defaults") root.selectedIslandIds = []
+    configWriter.writeText(ser.text, true)
+    root.maybeSyncConfigBackup(ser.text, ser.config)
+    root.validateSelectedIsland()
+  }
+
+  function recoverConfigBackupSymlink() {
+    if (!root.configBackupSymlink) return
+    if (!root.configLoadFailed && root.configLoaded) {
+      const ser = ConfigStore.serializeResult(root.cfg)
+      if (ser.ok) {
+        root.configBackupCfg = ser.config
+        root.configBackupAvailable = true
+        root.lastSyncedConfigBackupText = ser.text
+        configBackupWriter.writeText(ser.text, true)
+        return
+      }
+    }
+    if (detachSymlinkProc.running) return
+    detachSymlinkProc.targetKind = "configBackup"
+    detachSymlinkProc.command = ConfigStore.buildDetachSymlinkArgv(root.configBackupPath)
+    detachSymlinkProc.running = true
   }
 
   function restoreConfigFromBackup() {
-    if (root.configBrokenLink) {
-      root.filesFeedback = strings.t("files.err.brokenSymlinkActionBlocked").arg(root.configDisplayPath)
+    if (root.configSymlink) {
+      root.filesFeedback = strings.t("files.err.symlinkSaveBlocked").arg(root.configDisplayPath)
       root.filesFeedbackError = true
       return
     }
@@ -1300,7 +1475,7 @@ Item {
     root.confirmingConfigBannerReset = false
     root.cfg = ser.config
     root.configLoaded = true
-    configFile.setText(ser.text)
+    configWriter.writeText(ser.text, false)
     root.maybeSyncConfigBackup(ser.text, ser.config)
     root.validateSelectedIsland()
     root.filesFeedback = strings.t("files.configRestored")
@@ -1308,7 +1483,7 @@ Item {
   }
 
   function cleanSaveConfig() {
-    if (root.configLoadFailed) return
+    if (root.configLoadFailed || root.configSymlink) return
     if (root.saveConfig(root.cfg)) {
       root.filesFeedback = strings.t("files.configCleaned")
       root.filesFeedbackError = false
@@ -1316,8 +1491,8 @@ Item {
   }
 
   function forceResetConfigDefaults() {
-    if (root.configBrokenLink) {
-      root.filesFeedback = strings.t("files.err.brokenSymlinkActionBlocked").arg(root.configDisplayPath)
+    if (root.configSymlink) {
+      root.filesFeedback = strings.t("files.err.symlinkSaveBlocked").arg(root.configDisplayPath)
       root.filesFeedbackError = true
       return
     }
@@ -1334,7 +1509,7 @@ Item {
     root.cfg = ser.config
     root.configLoaded = true
     root.selectedIslandIds = []
-    configFile.setText(ser.text)
+    configWriter.writeText(ser.text, false)
     root.maybeSyncConfigBackup(ser.text, ser.config)
     root.filesFeedback = strings.t("files.configReset")
     root.filesFeedbackError = false
@@ -1343,17 +1518,59 @@ Item {
   function reloadPresetsFile() {
     root.filesFeedback = ""
     root.filesFeedbackError = false
-    if (!root.studioStorageReady || root.presetsBrokenLink || root.presetsBackupBrokenLink) {
-      root.runStudioStorageInit()
+    root.runStudioStorageInit()
+  }
+
+  function recoverPresetsSymlink(sourceMode) {
+    if (!root.presetsSymlink) return
+    const mode = String(sourceMode || "current")
+    let sourceLib = PresetStore.emptyLibrary()
+    if (mode === "current" && !root.presetsLoadFailed && root.presetsLoaded) {
+      sourceLib = root.presetsLibrary
+    } else if (mode === "backup" && root.presetsBackupAvailable && root.presetsBackupLibrary) {
+      sourceLib = root.presetsBackupLibrary
+    }
+    const ser = PresetStore.serializeLibraryResult(sourceLib, ConfigStore)
+    if (!ser.ok) {
+      root.presetsStatus = strings.t("presets.errorTooLarge")
+      root.presetsStatusError = true
       return
     }
-    presetsBackupFile.reload()
-    presetsFile.reload()
+    const normLib = PresetStore.normalizeLibrary(sourceLib, ConfigStore)
+    root.presetsLoadFailed = false
+    root.presetsLoadErrorCode = ""
+    root.presetsUsingBackup = false
+    root.presetsSanitized = false
+    root.presetsDroppedCount = 0
+    root.presetsSanitizedDismissed = false
+    root.presetsLibrary = normLib
+    root.presetsLoaded = true
+    presetsWriter.writeText(ser.text, true)
+    root.maybeSyncPresetsBackup(ser.text, normLib)
+  }
+
+  function recoverPresetsBackupSymlink() {
+    if (!root.presetsBackupSymlink) return
+    if (!root.presetsLoadFailed && root.presetsLoaded) {
+      const ser = PresetStore.serializeLibraryResult(root.presetsLibrary, ConfigStore)
+      if (ser.ok) {
+        const normLib = PresetStore.normalizeLibrary(root.presetsLibrary, ConfigStore)
+        root.presetsBackupLibrary = normLib
+        root.presetsBackupAvailable = true
+        root.lastSyncedPresetsBackupText = ser.text
+        presetsBackupWriter.writeText(ser.text, true)
+        return
+      }
+    }
+    if (detachSymlinkProc.running) return
+    detachSymlinkProc.targetKind = "presetsBackup"
+    detachSymlinkProc.command = ConfigStore.buildDetachSymlinkArgv(root.presetsBackupPath)
+    detachSymlinkProc.running = true
   }
 
   function restorePresetsFromBackup() {
-    if (root.presetsBrokenLink) {
-      root.filesFeedback = strings.t("files.err.brokenSymlinkActionBlocked").arg(root.presetsDisplayPath)
+    if (root.presetsSymlink) {
+      root.filesFeedback = strings.t("files.err.symlinkSaveBlocked").arg(root.presetsDisplayPath)
       root.filesFeedbackError = true
       root.presetsStatus = root.filesFeedback
       root.presetsStatusError = true
@@ -1374,7 +1591,7 @@ Item {
     root.presetsSanitizedDismissed = false
     root.presetsLibrary = PresetStore.normalizeLibrary(root.presetsBackupLibrary, ConfigStore)
     root.presetsLoaded = true
-    presetsFile.setText(ser.text)
+    presetsWriter.writeText(ser.text, false)
     root.maybeSyncPresetsBackup(ser.text, root.presetsLibrary)
     root.presetsStatus = strings.t("files.presetsRestored")
     root.presetsStatusError = false
@@ -1383,7 +1600,7 @@ Item {
   }
 
   function cleanSavePresets() {
-    if (root.presetsLoadFailed) return
+    if (root.presetsLoadFailed || root.presetsSymlink) return
     if (root.savePresetsLibrary(root.presetsLibrary)) {
       root.presetsStatus = strings.t("files.presetsCleaned")
       root.presetsStatusError = false
@@ -1393,8 +1610,8 @@ Item {
   }
 
   function forceResetPresetsLibrary() {
-    if (root.presetsBrokenLink) {
-      root.filesFeedback = strings.t("files.err.brokenSymlinkActionBlocked").arg(root.presetsDisplayPath)
+    if (root.presetsSymlink) {
+      root.filesFeedback = strings.t("files.err.symlinkSaveBlocked").arg(root.presetsDisplayPath)
       root.filesFeedbackError = true
       root.presetsStatus = root.filesFeedback
       root.presetsStatusError = true
@@ -1411,7 +1628,7 @@ Item {
     root.presetsSanitizedDismissed = false
     root.presetsLibrary = empty
     root.presetsLoaded = true
-    presetsFile.setText(ser.text)
+    presetsWriter.writeText(ser.text, false)
     root.maybeSyncPresetsBackup(ser.text, empty)
     root.presetsStatus = strings.t("files.presetsReset")
     root.presetsStatusError = false
@@ -1447,7 +1664,12 @@ Item {
   }
 
   function saveConfig(next) {
-    if (!root.studioStorageReady || !root.configLoaded || root.configLoadFailed || root.configBrokenLink) return false
+    if (!root.studioStorageReady || !root.configLoaded || root.configLoadFailed || root.configSymlink || root.configBrokenLink) {
+      if (root.configSymlink) {
+        root.configSaveError = strings.t("files.err.symlinkSaveBlocked").arg(root.configDisplayPath)
+      }
+      return false
+    }
     const res = ConfigStore.serializeResult(next)
     if (!res.ok) {
       root.configSaveError = strings.t("configSaveTooLargeError")
@@ -1458,7 +1680,7 @@ Item {
     root.configSanitizedCount = 0
     root.configSanitizedDismissed = false
     root.cfg = res.config
-    configFile.setText(res.text)
+    configWriter.writeText(res.text, false)
     root.maybeSyncConfigBackup(res.text, res.config)
     return true
   }
@@ -1709,7 +1931,13 @@ Item {
   }
 
   function savePresetsLibrary(nextLib) {
-    if (!root.studioStorageReady || !root.presetsLoaded || root.presetsLoadFailed || root.presetsBrokenLink) return false
+    if (!root.studioStorageReady || !root.presetsLoaded || root.presetsLoadFailed || root.presetsSymlink || root.presetsBrokenLink) {
+      if (root.presetsSymlink) {
+        root.presetsStatus = strings.t("files.err.symlinkSaveBlocked").arg(root.presetsDisplayPath)
+        root.presetsStatusError = true
+      }
+      return false
+    }
     const ser = PresetStore.serializeLibraryResult(nextLib, ConfigStore)
     if (!ser.ok) {
       root.presetsStatus = strings.t("presets.errorTooLarge")
@@ -1721,7 +1949,7 @@ Item {
     root.presetsDroppedCount = 0
     root.presetsSanitizedDismissed = false
     root.presetsLibrary = normLib
-    presetsFile.setText(ser.text)
+    presetsWriter.writeText(ser.text, false)
     root.maybeSyncPresetsBackup(ser.text, normLib)
     return true
   }
@@ -2460,15 +2688,7 @@ Item {
         }
       } catch (e) {}
     }
-    if (root.studioStorageReady && !root.configBrokenLink && !root.configBackupBrokenLink
-        && !root.presetsBrokenLink && !root.presetsBackupBrokenLink) {
-      configBackupFile.reload()
-      configFile.reload()
-      presetsBackupFile.reload()
-      presetsFile.reload()
-    } else {
-      root.runStudioStorageInit()
-    }
+    root.runStudioStorageInit()
     shellConfigFile.reload()
     bindingsFile.reload()
     root.refreshLiveHyprBinds(null)
@@ -3629,7 +3849,99 @@ Item {
             spacing: Style.space(12)
 
             Rectangle {
-              visible: root.configLoadFailed && root.activeSection !== "files"
+              visible: (root.configSymlink || root.configBackupSymlink) && root.activeSection !== "files"
+              Layout.fillWidth: true
+              implicitHeight: configSymlinkBannerCol.implicitHeight + Style.space(16)
+              radius: Style.cornerRadius
+              color: Util.alpha(Commons.Color.urgent, 0.14)
+              border.width: 1
+              border.color: Util.alpha(Commons.Color.urgent, 0.5)
+
+              ColumnLayout {
+                id: configSymlinkBannerCol
+                anchors.fill: parent
+                anchors.margins: Style.space(8)
+                spacing: Style.space(6)
+
+                PlainText {
+                  Layout.fillWidth: true
+                  text: root.configSymlink
+                    ? (root.configBrokenLink
+                      ? strings.t("files.symlinkConfigBroken")
+                      : strings.t("files.symlinkConfigLive")
+                    ).arg(root.configDisplayPath)
+                    : strings.t("files.symlinkBackupWarning").arg(root.configBackupDisplayPath)
+                  font.pixelSize: Style.font.caption
+                  color: Commons.Color.urgent
+                  wrapMode: Text.WordWrap
+                }
+
+                Flow {
+                  Layout.fillWidth: true
+                  spacing: Style.space(6)
+
+                  Button {
+                    visible: root.configSymlink && !root.configLoadFailed
+                    text: strings.t("files.replaceLinkWithLocal")
+                    tooltipText: strings.t("files.replaceLinkWithLocalTooltip")
+                    bordered: true
+                    selected: true
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.recoverConfigSymlink("current")
+                  }
+
+                  Button {
+                    visible: root.configSymlink && root.configLoadFailed && root.configBackupAvailable
+                    text: strings.t("files.replaceLinkWithBackup")
+                    tooltipText: strings.t("files.replaceLinkWithLocalTooltip")
+                    bordered: true
+                    selected: true
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.recoverConfigSymlink("backup")
+                  }
+
+                  Button {
+                    visible: root.configSymlink && root.configLoadFailed
+                    text: strings.t("files.replaceLinkWithDefaults")
+                    tooltipText: strings.t("files.replaceLinkWithLocalTooltip")
+                    bordered: true
+                    selected: !root.configBackupAvailable
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.recoverConfigSymlink("defaults")
+                  }
+
+                  Button {
+                    visible: root.configBackupSymlink
+                    text: strings.t("files.replaceBackupLink")
+                    tooltipText: strings.t("files.replaceBackupLinkTooltip")
+                    bordered: true
+                    selected: !root.configSymlink
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.recoverConfigBackupSymlink()
+                  }
+
+                  Button {
+                    text: strings.t("files.details")
+                    bordered: true
+                    foreground: Commons.Color.popups.text
+                    accent: Commons.Color.accent
+                    fontSize: Style.font.caption
+                    onClicked: root.selectSection("files")
+                  }
+                }
+              }
+            }
+
+            Rectangle {
+              visible: root.configLoadFailed && !root.configSymlink && root.activeSection !== "files"
               Layout.fillWidth: true
               implicitHeight: configErrorBannerCol.implicitHeight + Style.space(16)
               radius: Style.cornerRadius
@@ -6610,6 +6922,10 @@ Item {
               configBackupDisplayPath: root.configBackupDisplayPath
               studioConfigDir: root.studioConfigDir
               configLoadFailed: root.configLoadFailed
+              configSymlink: root.configSymlink
+              configBrokenLink: root.configBrokenLink
+              configBackupSymlink: root.configBackupSymlink
+              configBackupBrokenLink: root.configBackupBrokenLink
               configLoadErrorCode: root.configLoadErrorCode
               configUsingBackup: root.configUsingBackup
               configBackupAvailable: root.configBackupAvailable
@@ -6619,6 +6935,10 @@ Item {
               presetsAbsolutePath: root.presetsPath
               presetsBackupDisplayPath: root.presetsBackupDisplayPath
               presetsLoadFailed: root.presetsLoadFailed
+              presetsSymlink: root.presetsSymlink
+              presetsBrokenLink: root.presetsBrokenLink
+              presetsBackupSymlink: root.presetsBackupSymlink
+              presetsBackupBrokenLink: root.presetsBackupBrokenLink
               presetsLoadErrorCode: root.presetsLoadErrorCode
               presetsUsingBackup: root.presetsUsingBackup
               presetsBackupAvailable: root.presetsBackupAvailable
@@ -6640,10 +6960,14 @@ Item {
               onRestoreConfigBackupRequested: root.restoreConfigFromBackup()
               onCleanSaveConfigRequested: root.cleanSaveConfig()
               onResetConfigDefaultsRequested: root.forceResetConfigDefaults()
+              onRecoverConfigSymlinkRequested: function(mode) { root.recoverConfigSymlink(mode) }
+              onRecoverConfigBackupSymlinkRequested: root.recoverConfigBackupSymlink()
               onReloadPresetsRequested: root.reloadPresetsFile()
               onRestorePresetsBackupRequested: root.restorePresetsFromBackup()
               onCleanSavePresetsRequested: root.cleanSavePresets()
               onResetPresetsLibraryRequested: root.forceResetPresetsLibrary()
+              onRecoverPresetsSymlinkRequested: function(mode) { root.recoverPresetsSymlink(mode) }
+              onRecoverPresetsBackupSymlinkRequested: root.recoverPresetsBackupSymlink()
               onReloadBindingsRequested: root.reloadBindingsFile()
               onRepairBindingsRequested: function(useLastGood) { root.repairBindingsBlock(useLastGood) }
             }

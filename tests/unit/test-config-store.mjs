@@ -2108,13 +2108,142 @@ test("storage migration never relocates legacy symlinks, materializes regular co
     fs.writeFileSync(path.join(legacyDir2, ConfigStore.LEGACY_CONFIG_FILENAME), origConfigJson, "utf8");
 
     const diag2 = runMigration(studioDir2, legacyDir2);
+    assert.equal(diag2.configSymlink, true);
     assert.equal(diag2.configBroken, true);
+    assert.equal(diag2.configBackupSymlink, false);
     assert.equal(diag2.configBackupBroken, false);
+    assert.equal(diag2.presetsSymlink, false);
     assert.equal(diag2.presetsBroken, false);
     assert.equal(fs.lstatSync(path.join(studioDir2, ConfigStore.CONFIG_FILENAME)).isSymbolicLink(), true);
     assert.equal(fs.existsSync(path.join(legacyDir2, ConfigStore.LEGACY_CONFIG_FILENAME)), true);
     assert.equal(fs.existsSync(path.join(studioDir2, ConfigStore.BACKUP_FILENAME)), false);
     assert.equal(fs.existsSync(path.join(studioDir2, "presets.json")), false);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("safe writer rejects live and broken destination symlinks before writes and recovery replaces only the link entry", () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "omarchy-studio-write-"));
+  try {
+    const legacyDir = path.join(tmpRoot, "omarchy");
+    const studioDir = path.join(legacyDir, ConfigStore.STUDIO_DIRNAME);
+    fs.mkdirSync(studioDir, { recursive: true });
+
+    const pairs = [
+      [ConfigStore.LEGACY_CONFIG_FILENAME, ConfigStore.CONFIG_FILENAME],
+      [ConfigStore.LEGACY_BACKUP_FILENAME, ConfigStore.BACKUP_FILENAME],
+      ["who-let-the-dock-bar-presets.json", "presets.json"],
+      ["who-let-the-dock-bar-presets.json.bak", "presets.json.bak"]
+    ];
+
+    // Simulate a live destination symlink left by an earlier upgrade:
+    // omarchy-studio/config.json.bak -> ../unrelated.json (which EXISTS in legacyDir!).
+    const unrelatedTarget = path.join(legacyDir, "unrelated.json");
+    fs.writeFileSync(unrelatedTarget, "UNRELATED-USER-DATA\n", "utf8");
+    const unrelatedIno = fs.statSync(unrelatedTarget).ino;
+
+    const liveConfigTarget = path.join(legacyDir, "live-config-target.json");
+    const liveConfigContent = JSON.stringify({ version: 2, visibilityMode: "hover" }) + "\n";
+    fs.writeFileSync(liveConfigTarget, liveConfigContent, "utf8");
+    const liveConfigIno = fs.statSync(liveConfigTarget).ino;
+
+    const destConfig = path.join(studioDir, ConfigStore.CONFIG_FILENAME);
+    const destBackup = path.join(studioDir, ConfigStore.BACKUP_FILENAME);
+    const destPresets = path.join(studioDir, "presets.json");
+    const destPresetsBak = path.join(studioDir, "presets.json.bak");
+
+    fs.symlinkSync("../live-config-target.json", destConfig);
+    fs.symlinkSync("../unrelated.json", destBackup);
+    fs.symlinkSync("../missing-target.json", destPresets);
+
+    const targetDir = path.join(tmpRoot, "target-dir");
+    fs.mkdirSync(targetDir);
+    fs.symlinkSync(targetDir, destPresetsBak);
+
+    // 1. Migration inspection reports ALL live AND broken destination symlinks.
+    const migArgv = ConfigStore.buildStorageMigrationArgv(studioDir, legacyDir, pairs);
+    const migRes = spawnSync(migArgv[0], migArgv.slice(1), { encoding: "utf8" });
+    assert.equal(migRes.status, 0);
+    const diag = ConfigStore.parseStorageMigrationOutput(migRes.stdout);
+    assert.equal(diag.configSymlink, true);
+    assert.equal(diag.configBroken, false);
+    assert.equal(diag.configBackupSymlink, true);
+    assert.equal(diag.configBackupBroken, false);
+    assert.equal(diag.presetsSymlink, true);
+    assert.equal(diag.presetsBroken, true);
+    assert.equal(diag.presetsBackupSymlink, true);
+    assert.equal(diag.presetsBackupBroken, false);
+
+    const runSafeWrite = (dst, text, replaceSymlink) => {
+      const argv = ConfigStore.buildSafeWriteArgv(dst, replaceSymlink);
+      return spawnSync(argv[0], argv.slice(1), { input: text, encoding: "utf8" });
+    };
+
+    // 2. Normal/automatic writes (replaceSymlink=false) reject ALL destination symlinks (exit 2)
+    //    and leave every link and target completely untouched.
+    assert.equal(runSafeWrite(destConfig, '{"version":2}\n', false).status, 2);
+    assert.equal(runSafeWrite(destBackup, '{"version":2}\n', false).status, 2);
+    assert.equal(runSafeWrite(destPresets, '{"version":1,"presets":[]}\n', false).status, 2);
+    assert.equal(runSafeWrite(destPresetsBak, '{"version":1,"presets":[]}\n', false).status, 2);
+
+    assert.equal(fs.lstatSync(destConfig).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(destBackup).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(destPresets).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(destPresetsBak).isSymbolicLink(), true);
+    assert.equal(fs.readFileSync(liveConfigTarget, "utf8"), liveConfigContent);
+    assert.equal(fs.statSync(liveConfigTarget).ino, liveConfigIno);
+    assert.equal(fs.readFileSync(unrelatedTarget, "utf8"), "UNRELATED-USER-DATA\n");
+    assert.equal(fs.statSync(unrelatedTarget).ino, unrelatedIno);
+    assert.equal(fs.existsSync(path.join(legacyDir, "missing-target.json")), false);
+    assert.deepEqual(fs.readdirSync(targetDir), []);
+
+    // 3. Explicit recovery (replaceSymlink=true) replaces ONLY the symlink entry with a standalone
+    //    local regular file via mv -fT, preserving live targets, missing targets, and target dirs!
+    const recoveredConfig = JSON.stringify({ version: 2, visibilityMode: "hover", settingsWidgetSeeded: true }) + "\n";
+    assert.equal(runSafeWrite(destConfig, recoveredConfig, true).status, 0);
+    assert.equal(fs.lstatSync(destConfig).isSymbolicLink(), false);
+    assert.equal(fs.lstatSync(destConfig).isFile(), true);
+    assert.equal(fs.readFileSync(destConfig, "utf8"), recoveredConfig);
+    assert.equal(fs.readFileSync(liveConfigTarget, "utf8"), liveConfigContent);
+    assert.equal(fs.statSync(liveConfigTarget).ino, liveConfigIno);
+
+    assert.equal(runSafeWrite(destBackup, recoveredConfig, true).status, 0);
+    assert.equal(fs.lstatSync(destBackup).isSymbolicLink(), false);
+    assert.equal(fs.readFileSync(destBackup, "utf8"), recoveredConfig);
+    assert.equal(fs.readFileSync(unrelatedTarget, "utf8"), "UNRELATED-USER-DATA\n");
+    assert.equal(fs.statSync(unrelatedTarget).ino, unrelatedIno);
+
+    const recoveredPresets = JSON.stringify({ version: 1, presets: [] }) + "\n";
+    assert.equal(runSafeWrite(destPresets, recoveredPresets, true).status, 0);
+    assert.equal(fs.lstatSync(destPresets).isSymbolicLink(), false);
+    assert.equal(fs.readFileSync(destPresets, "utf8"), recoveredPresets);
+    assert.equal(fs.existsSync(path.join(legacyDir, "missing-target.json")), false);
+
+    // Replacing a symlink pointing to a directory must NOT descend into the directory.
+    assert.equal(runSafeWrite(destPresetsBak, recoveredPresets, true).status, 0);
+    assert.equal(fs.lstatSync(destPresetsBak).isSymbolicLink(), false);
+    assert.equal(fs.lstatSync(destPresetsBak).isFile(), true);
+    assert.deepEqual(fs.readdirSync(targetDir), []);
+
+    // 4. Subsequent normal writes succeed once destination is a regular file, and leave zero temps.
+    const nextConfig = JSON.stringify({ version: 2, visibilityMode: "timed" }) + "\n";
+    assert.equal(runSafeWrite(destConfig, nextConfig, false).status, 0);
+    assert.equal(fs.readFileSync(destConfig, "utf8"), nextConfig);
+    assert.deepEqual(fs.readdirSync(studioDir).filter((n) => n.startsWith(".write.")), []);
+
+    // 5. buildDetachSymlinkArgv removes ONLY a symlink (preserving its target) and never deletes regular files.
+    const extraSymlink = path.join(studioDir, "extra.bak");
+    fs.symlinkSync("../unrelated.json", extraSymlink);
+    const det1 = ConfigStore.buildDetachSymlinkArgv(extraSymlink);
+    assert.equal(spawnSync(det1[0], det1.slice(1), { encoding: "utf8" }).status, 0);
+    assert.throws(() => fs.lstatSync(extraSymlink));
+    assert.equal(fs.readFileSync(unrelatedTarget, "utf8"), "UNRELATED-USER-DATA\n");
+    assert.equal(fs.statSync(unrelatedTarget).ino, unrelatedIno);
+
+    const det2 = ConfigStore.buildDetachSymlinkArgv(destConfig);
+    assert.equal(spawnSync(det2[0], det2.slice(1), { encoding: "utf8" }).status, 0);
+    assert.equal(fs.readFileSync(destConfig, "utf8"), nextConfig);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

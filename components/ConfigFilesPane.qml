@@ -17,6 +17,10 @@ ColumnLayout {
   property string configBackupDisplayPath: "~/.config/omarchy/omarchy-studio/config.json.bak"
   property string studioConfigDir: ""
   property bool configLoadFailed: false
+  property bool configSymlink: false
+  property bool configBrokenLink: false
+  property bool configBackupSymlink: false
+  property bool configBackupBrokenLink: false
   property string configLoadErrorCode: ""
   property bool configUsingBackup: false
   property bool configBackupAvailable: false
@@ -27,6 +31,10 @@ ColumnLayout {
   property string presetsAbsolutePath: ""
   property string presetsBackupDisplayPath: "~/.config/omarchy/omarchy-studio/presets.json.bak"
   property bool presetsLoadFailed: false
+  property bool presetsSymlink: false
+  property bool presetsBrokenLink: false
+  property bool presetsBackupSymlink: false
+  property bool presetsBackupBrokenLink: false
   property string presetsLoadErrorCode: ""
   property bool presetsUsingBackup: false
   property bool presetsBackupAvailable: false
@@ -51,10 +59,14 @@ ColumnLayout {
   signal restoreConfigBackupRequested()
   signal cleanSaveConfigRequested()
   signal resetConfigDefaultsRequested()
+  signal recoverConfigSymlinkRequested(string sourceMode)
+  signal recoverConfigBackupSymlinkRequested()
   signal reloadPresetsRequested()
   signal restorePresetsBackupRequested()
   signal cleanSavePresetsRequested()
   signal resetPresetsLibraryRequested()
+  signal recoverPresetsSymlinkRequested(string sourceMode)
+  signal recoverPresetsBackupSymlinkRequested()
   signal reloadBindingsRequested()
   signal repairBindingsRequested(bool useLastGood)
 
@@ -88,6 +100,7 @@ ColumnLayout {
     if (code === "too_large") return strings.t("files.err.tooLarge").arg(limitLabel)
     if (code === "empty") return strings.t("files.err.empty")
     if (code === "read_error") return strings.t("files.err.readError")
+    if (code === "broken_symlink") return strings.t("files.err.brokenSymlink")
     return strings.t("files.err.generic")
   }
 
@@ -222,14 +235,15 @@ ColumnLayout {
 
   // === Card 1: Studio Config JSON ===
   Rectangle {
+    readonly property bool hasUrgentIssue: root.configLoadFailed || root.configSymlink || root.configBackupSymlink
     Layout.fillWidth: true
     implicitHeight: cfgCardCol.implicitHeight + Style.space(22)
     radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(8)) : Style.space(6)
-    color: root.configLoadFailed
+    color: hasUrgentIssue
       ? Util.alpha(Commons.Color.urgent, 0.08)
       : Util.alpha(Commons.Color.popups.text, 0.035)
     border.width: 1
-    border.color: root.configLoadFailed
+    border.color: hasUrgentIssue
       ? Util.alpha(Commons.Color.urgent, 0.48)
       : Util.alpha(Commons.Color.popups.text, 0.14)
 
@@ -269,10 +283,14 @@ ColumnLayout {
         StatusPill {
           Layout.alignment: Qt.AlignTop
           Layout.minimumWidth: implicitWidth
-          tone: root.configLoadFailed ? "error" : (root.configSanitized ? "warn" : "ok")
-          label: root.configLoadFailed
-            ? (root.configUsingBackup ? strings.t("files.statusUsingBackup") : strings.t("files.statusError"))
-            : (root.configSanitized ? strings.t("files.statusAdjusted") : strings.t("files.statusOk"))
+          tone: (root.configLoadFailed || root.configSymlink || root.configBackupSymlink)
+            ? "error"
+            : (root.configSanitized ? "warn" : "ok")
+          label: (root.configSymlink || root.configBackupSymlink)
+            ? strings.t("files.statusSymlink")
+            : (root.configLoadFailed
+              ? (root.configUsingBackup ? strings.t("files.statusUsingBackup") : strings.t("files.statusError"))
+              : (root.configSanitized ? strings.t("files.statusAdjusted") : strings.t("files.statusOk")))
         }
       }
 
@@ -285,16 +303,32 @@ ColumnLayout {
 
       PlainText {
         Layout.fillWidth: true
-        text: root.configBackupAvailable
-          ? strings.t("files.backupReady").arg(root.configBackupDisplayPath)
-          : strings.t("files.backupPending").arg(root.configBackupDisplayPath)
+        text: root.configBackupSymlink
+          ? strings.t("files.symlinkBackupWarning").arg(root.configBackupDisplayPath)
+          : (root.configBackupAvailable
+            ? strings.t("files.backupReady").arg(root.configBackupDisplayPath)
+            : strings.t("files.backupPending").arg(root.configBackupDisplayPath))
         font.pixelSize: Style.font.caption
-        color: Util.alpha(Commons.Color.popups.text, 0.60)
+        color: root.configBackupSymlink
+          ? Commons.Color.urgent
+          : Util.alpha(Commons.Color.popups.text, 0.60)
         wrapMode: Text.WordWrap
       }
 
       PlainText {
-        visible: root.configLoadFailed
+        visible: root.configSymlink
+        Layout.fillWidth: true
+        text: (root.configBrokenLink
+          ? strings.t("files.symlinkConfigBroken")
+          : strings.t("files.symlinkConfigLive")
+        ).arg(root.configDisplayPath)
+        font.pixelSize: Style.font.caption
+        color: Commons.Color.urgent
+        wrapMode: Text.WordWrap
+      }
+
+      PlainText {
+        visible: root.configLoadFailed && !root.configSymlink
         Layout.fillWidth: true
         text: (root.configUsingBackup
           ? strings.t("files.configErrorWithBackup")
@@ -306,7 +340,7 @@ ColumnLayout {
       }
 
       PlainText {
-        visible: !root.configLoadFailed && root.configSanitized
+        visible: !root.configLoadFailed && !root.configSymlink && root.configSanitized
         Layout.fillWidth: true
         text: strings.t("files.configSanitizedDetail").arg(root.configSanitizedCount)
         font.pixelSize: Style.font.caption
@@ -328,7 +362,55 @@ ColumnLayout {
         }
 
         Button {
-          visible: root.configBackupAvailable && (root.configLoadFailed || root.configSanitized)
+          visible: root.configSymlink && !root.configLoadFailed
+          text: strings.t("files.replaceLinkWithLocal")
+          tooltipText: strings.t("files.replaceLinkWithLocalTooltip")
+          bordered: true
+          selected: true
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.accent
+          fontSize: Style.font.caption
+          onClicked: root.recoverConfigSymlinkRequested("current")
+        }
+
+        Button {
+          visible: root.configSymlink && root.configLoadFailed && root.configBackupAvailable
+          text: strings.t("files.replaceLinkWithBackup")
+          tooltipText: strings.t("files.replaceLinkWithLocalTooltip")
+          bordered: true
+          selected: true
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.accent
+          fontSize: Style.font.caption
+          onClicked: root.recoverConfigSymlinkRequested("backup")
+        }
+
+        Button {
+          visible: root.configSymlink && root.configLoadFailed
+          text: strings.t("files.replaceLinkWithDefaults")
+          tooltipText: strings.t("files.replaceLinkWithLocalTooltip")
+          bordered: true
+          selected: !root.configBackupAvailable
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.accent
+          fontSize: Style.font.caption
+          onClicked: root.recoverConfigSymlinkRequested("defaults")
+        }
+
+        Button {
+          visible: root.configBackupSymlink
+          text: strings.t("files.replaceBackupLink")
+          tooltipText: strings.t("files.replaceBackupLinkTooltip")
+          bordered: true
+          selected: !root.configSymlink
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.accent
+          fontSize: Style.font.caption
+          onClicked: root.recoverConfigBackupSymlinkRequested()
+        }
+
+        Button {
+          visible: !root.configSymlink && root.configBackupAvailable && (root.configLoadFailed || root.configSanitized)
           text: strings.t("files.restoreBackup")
           bordered: true
           selected: root.configLoadFailed
@@ -339,7 +421,7 @@ ColumnLayout {
         }
 
         Button {
-          visible: !root.configLoadFailed && root.configSanitized
+          visible: !root.configSymlink && !root.configLoadFailed && root.configSanitized
           text: strings.t("files.cleanSave")
           bordered: true
           selected: true
@@ -350,7 +432,7 @@ ColumnLayout {
         }
 
         Button {
-          visible: root.configLoadFailed && !root.confirmingConfigReset
+          visible: !root.configSymlink && root.configLoadFailed && !root.confirmingConfigReset
           text: strings.t("files.resetDefaults")
           bordered: true
           foreground: Commons.Color.urgent
@@ -360,7 +442,7 @@ ColumnLayout {
         }
 
         Button {
-          visible: root.configLoadFailed && root.confirmingConfigReset
+          visible: !root.configSymlink && root.configLoadFailed && root.confirmingConfigReset
           text: strings.t("files.confirmReset")
           bordered: true
           selected: true
@@ -374,7 +456,7 @@ ColumnLayout {
         }
 
         Button {
-          visible: root.configLoadFailed && root.confirmingConfigReset
+          visible: !root.configSymlink && root.configLoadFailed && root.confirmingConfigReset
           text: strings.t("presets.cancel")
           bordered: true
           foreground: Commons.Color.popups.text
@@ -388,14 +470,15 @@ ColumnLayout {
 
   // === Card 2: Presets Library JSON ===
   Rectangle {
+    readonly property bool hasUrgentIssue: root.presetsLoadFailed || root.presetsSymlink || root.presetsBackupSymlink
     Layout.fillWidth: true
     implicitHeight: presetsCardCol.implicitHeight + Style.space(22)
     radius: Style.cornerRadius > 0 ? Math.min(Style.cornerRadius, Style.space(8)) : Style.space(6)
-    color: root.presetsLoadFailed
+    color: hasUrgentIssue
       ? Util.alpha(Commons.Color.urgent, 0.08)
       : Util.alpha(Commons.Color.popups.text, 0.035)
     border.width: 1
-    border.color: root.presetsLoadFailed
+    border.color: hasUrgentIssue
       ? Util.alpha(Commons.Color.urgent, 0.48)
       : Util.alpha(Commons.Color.popups.text, 0.14)
 
@@ -435,14 +518,16 @@ ColumnLayout {
         StatusPill {
           Layout.alignment: Qt.AlignTop
           Layout.minimumWidth: implicitWidth
-          tone: root.presetsLoadFailed
+          tone: (root.presetsLoadFailed || root.presetsSymlink || root.presetsBackupSymlink)
             ? "error"
             : ((root.presetsSanitized || root.presetsDroppedCount > 0) ? "warn" : "ok")
-          label: root.presetsLoadFailed
-            ? (root.presetsUsingBackup ? strings.t("files.statusUsingBackup") : strings.t("files.statusError"))
-            : ((root.presetsSanitized || root.presetsDroppedCount > 0)
-              ? strings.t("files.statusAdjusted")
-              : strings.t("files.statusSavedCount").arg(root.presetsCount))
+          label: (root.presetsSymlink || root.presetsBackupSymlink)
+            ? strings.t("files.statusSymlink")
+            : (root.presetsLoadFailed
+              ? (root.presetsUsingBackup ? strings.t("files.statusUsingBackup") : strings.t("files.statusError"))
+              : ((root.presetsSanitized || root.presetsDroppedCount > 0)
+                ? strings.t("files.statusAdjusted")
+                : strings.t("files.statusSavedCount").arg(root.presetsCount)))
         }
       }
 
@@ -455,16 +540,32 @@ ColumnLayout {
 
       PlainText {
         Layout.fillWidth: true
-        text: root.presetsBackupAvailable
-          ? strings.t("files.backupReady").arg(root.presetsBackupDisplayPath)
-          : strings.t("files.backupPending").arg(root.presetsBackupDisplayPath)
+        text: root.presetsBackupSymlink
+          ? strings.t("files.symlinkBackupWarning").arg(root.presetsBackupDisplayPath)
+          : (root.presetsBackupAvailable
+            ? strings.t("files.backupReady").arg(root.presetsBackupDisplayPath)
+            : strings.t("files.backupPending").arg(root.presetsBackupDisplayPath))
         font.pixelSize: Style.font.caption
-        color: Util.alpha(Commons.Color.popups.text, 0.60)
+        color: root.presetsBackupSymlink
+          ? Commons.Color.urgent
+          : Util.alpha(Commons.Color.popups.text, 0.60)
         wrapMode: Text.WordWrap
       }
 
       PlainText {
-        visible: root.presetsLoadFailed
+        visible: root.presetsSymlink
+        Layout.fillWidth: true
+        text: (root.presetsBrokenLink
+          ? strings.t("files.symlinkPresetsBroken")
+          : strings.t("files.symlinkPresetsLive")
+        ).arg(root.presetsDisplayPath)
+        font.pixelSize: Style.font.caption
+        color: Commons.Color.urgent
+        wrapMode: Text.WordWrap
+      }
+
+      PlainText {
+        visible: root.presetsLoadFailed && !root.presetsSymlink
         Layout.fillWidth: true
         text: (root.presetsUsingBackup
           ? strings.t("files.presetsErrorWithBackup")
@@ -476,7 +577,7 @@ ColumnLayout {
       }
 
       PlainText {
-        visible: !root.presetsLoadFailed && (root.presetsDroppedCount > 0 || root.presetsSanitized)
+        visible: !root.presetsLoadFailed && !root.presetsSymlink && (root.presetsDroppedCount > 0 || root.presetsSanitized)
         Layout.fillWidth: true
         text: root.presetsDroppedCount > 0
           ? strings.t("files.presetsDroppedDetail").arg(root.presetsDroppedCount)
@@ -500,7 +601,55 @@ ColumnLayout {
         }
 
         Button {
-          visible: root.presetsBackupAvailable && (root.presetsLoadFailed || root.presetsSanitized || root.presetsDroppedCount > 0)
+          visible: root.presetsSymlink && !root.presetsLoadFailed
+          text: strings.t("files.replaceLinkWithLocal")
+          tooltipText: strings.t("files.replaceLinkWithLocalTooltip")
+          bordered: true
+          selected: true
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.accent
+          fontSize: Style.font.caption
+          onClicked: root.recoverPresetsSymlinkRequested("current")
+        }
+
+        Button {
+          visible: root.presetsSymlink && root.presetsLoadFailed && root.presetsBackupAvailable
+          text: strings.t("files.replaceLinkWithBackup")
+          tooltipText: strings.t("files.replaceLinkWithLocalTooltip")
+          bordered: true
+          selected: true
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.accent
+          fontSize: Style.font.caption
+          onClicked: root.recoverPresetsSymlinkRequested("backup")
+        }
+
+        Button {
+          visible: root.presetsSymlink && root.presetsLoadFailed
+          text: strings.t("files.replaceLinkWithEmpty")
+          tooltipText: strings.t("files.replaceLinkWithLocalTooltip")
+          bordered: true
+          selected: !root.presetsBackupAvailable
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.accent
+          fontSize: Style.font.caption
+          onClicked: root.recoverPresetsSymlinkRequested("empty")
+        }
+
+        Button {
+          visible: root.presetsBackupSymlink
+          text: strings.t("files.replaceBackupLink")
+          tooltipText: strings.t("files.replaceBackupLinkTooltip")
+          bordered: true
+          selected: !root.presetsSymlink
+          foreground: Commons.Color.popups.text
+          accent: Commons.Color.accent
+          fontSize: Style.font.caption
+          onClicked: root.recoverPresetsBackupSymlinkRequested()
+        }
+
+        Button {
+          visible: !root.presetsSymlink && root.presetsBackupAvailable && (root.presetsLoadFailed || root.presetsSanitized || root.presetsDroppedCount > 0)
           text: strings.t("files.restoreBackup")
           bordered: true
           selected: root.presetsLoadFailed
@@ -511,7 +660,7 @@ ColumnLayout {
         }
 
         Button {
-          visible: !root.presetsLoadFailed && (root.presetsSanitized || root.presetsDroppedCount > 0)
+          visible: !root.presetsSymlink && !root.presetsLoadFailed && (root.presetsSanitized || root.presetsDroppedCount > 0)
           text: strings.t("files.cleanSave")
           bordered: true
           selected: true
@@ -522,7 +671,7 @@ ColumnLayout {
         }
 
         Button {
-          visible: root.presetsLoadFailed && !root.confirmingPresetsReset
+          visible: !root.presetsSymlink && root.presetsLoadFailed && !root.confirmingPresetsReset
           text: strings.t("files.resetPresets")
           bordered: true
           foreground: Commons.Color.urgent
@@ -532,7 +681,7 @@ ColumnLayout {
         }
 
         Button {
-          visible: root.presetsLoadFailed && root.confirmingPresetsReset
+          visible: !root.presetsSymlink && root.presetsLoadFailed && root.confirmingPresetsReset
           text: strings.t("files.confirmReset")
           bordered: true
           selected: true
@@ -546,7 +695,7 @@ ColumnLayout {
         }
 
         Button {
-          visible: root.presetsLoadFailed && root.confirmingPresetsReset
+          visible: !root.presetsSymlink && root.presetsLoadFailed && root.confirmingPresetsReset
           text: strings.t("presets.cancel")
           bordered: true
           foreground: Commons.Color.popups.text

@@ -37,7 +37,8 @@ io.github.kevixx.who-let-the-dock-bar/
 │   ├── DefaultBrowserProbe.qml# Live default browser & native search engine probe
 │   ├── DesktopAppScreen.qml   # Phone-style drag-to-reorder wallpaper app screen (WlrLayer.Bottom)
 │   ├── DockStrip.qml          # Scrollable embedded app dock, edge-fade mask & context menu
-│   └── PresetsPane.qml        # Save/load studio & selective bar/island presets UI
+│   ├── PresetsPane.qml        # Save/load studio & selective bar/island presets UI
+│   └── SafeFileWriter.qml     # Atomic stdin-piped writer rejecting destination symlinks
 ├── lib/                       # Pure JS domain modules (no Qt/QML dependencies; unit-testable)
 │   ├── AppSearch.js           # Desktop entry matching & relevance ranking
 │   ├── BarModel.js            # Section ordering, drag rooms, cutouts & fullscreen math
