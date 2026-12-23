@@ -515,3 +515,105 @@ test("parseLibraryResult detects manipulated presets JSON, typo'd root keys, and
   assert.equal(clamped.library.presets[0].data.global.heightPercent, 40);
   assert.equal(clamped.library.presets[0].data.global.backgroundColor, "");
 });
+
+test("PresetStore distinguishes plain JSON objects from lists and bounds conversions before preset limits", () => {
+  const giantPlainObj = { length: 1_000_000_000 };
+  const giantNullProto = Object.assign(Object.create(null), { length: 1_000_000_000 });
+  const spoofedProto = Object.create(Array.prototype);
+  spoofedProto.length = 1_000_000_000;
+
+  assert.equal(PresetStore.isArrayLike([]), true);
+  assert.equal(PresetStore.isArrayLike(["a", "b"]), true);
+  assert.equal(PresetStore.isArrayLike(giantPlainObj), false);
+  assert.equal(PresetStore.isArrayLike(giantNullProto), false);
+  assert.equal(PresetStore.isArrayLike(spoofedProto), false);
+  assert.equal(PresetStore.isArrayLike("12345"), false);
+
+  assert.deepEqual(PresetStore.toArray(giantPlainObj), []);
+  assert.deepEqual(PresetStore.toArray(giantNullProto), []);
+  assert.deepEqual(PresetStore.toArray(spoofedProto), []);
+  assert.deepEqual(PresetStore.toPlain(giantPlainObj), { length: 1_000_000_000 });
+
+  // Explicit and default element caps bound real arrays before copying/converting.
+  const largeArr = Array.from({ length: 2000 }, (_, i) => i);
+  assert.equal(PresetStore.toArray(largeArr).length, PresetStore.MAX_CONVERT_LIST_ITEMS);
+  assert.equal(PresetStore.toArray(largeArr, 12).length, 12);
+  assert.equal(PresetStore.toPlain(largeArr).length, PresetStore.MAX_CONVERT_LIST_ITEMS);
+
+  // Deeply nested payloads and oversized objects stay strictly bounded without stack overflow.
+  let nested = { leaf: 1 };
+  for (let i = 0; i < 60; i++) nested = { child: nested };
+  const plainNested = PresetStore.toPlain(nested);
+  assert.ok(plainNested && typeof plainNested === "object");
+
+  const wideObj = {};
+  for (let i = 0; i < 600; i++) wideObj["k" + i] = i;
+  assert.equal(Object.keys(PresetStore.toPlain(wideObj)).length, PresetStore.MAX_CONVERT_OBJECT_KEYS);
+
+  // Direct normalizeLibrary / normalizePreset reject plain objects masquerading as lists in O(1).
+  assert.deepEqual(
+    PresetStore.normalizeLibrary({ version: 1, presets: { length: 1_000_000_000 } }, ConfigStore),
+    PresetStore.emptyLibrary()
+  );
+  assert.equal(
+    PresetStore.normalizePreset({ id: "fake-cats", name: "Fake", categories: { length: 1_000_000_000 } }, ConfigStore),
+    null
+  );
+
+  // Watched-file loader (parseLibraryResult) handles plain objects with huge `length` safely & fast.
+  const t0 = Date.now();
+  assert.equal(
+    PresetStore.parseLibraryResult(JSON.stringify({ version: 1, presets: { length: 1_000_000_000 } }), ConfigStore).error,
+    "invalid_root"
+  );
+
+  const nestedGiantJson = JSON.stringify({
+    version: 1,
+    length: 1_000_000_000,
+    presets: [
+      { id: "bad-cats", name: "Bad Cats", categories: { length: 1_000_000_000 } },
+      {
+        id: "giant-data",
+        name: "Giant Data",
+        categories: ["barStyling"],
+        scopeMode: "all",
+        data: {
+          global: { length: 1_000_000_000, backgroundColor: "#1E1E2E" },
+          main: { style: { length: 1_000_000_000 } },
+          islands: { length: 1_000_000_000 }
+        }
+      }
+    ]
+  });
+  const nestedRes = PresetStore.parseLibraryResult(nestedGiantJson, ConfigStore);
+  assert.equal(nestedRes.ok, true);
+  assert.equal(nestedRes.droppedPresets, 1);
+  assert.equal(nestedRes.sanitized, true);
+  assert.equal(nestedRes.library.presets.length, 1);
+  assert.equal(nestedRes.library.presets[0].data.global.backgroundColor, "#1E1E2E");
+  assert.deepEqual(nestedRes.library.presets[0].data.islands, []);
+
+  // Sub-256KB file with 60,000 malformed preset entries completes well under 250ms (bounded scan).
+  const manyBrokenJson = '{"version":1,"presets":[' + Array(60000).fill("{}").join(",") + "]}";
+  assert.ok(manyBrokenJson.length < PresetStore.MAX_PRESETS_FILE_CHARS);
+  const manyBrokenRes = PresetStore.parseLibraryResult(manyBrokenJson, ConfigStore);
+  assert.equal(manyBrokenRes.ok, true);
+  assert.equal(manyBrokenRes.library.presets.length, 0);
+  assert.equal(manyBrokenRes.droppedPresets, 60000);
+  assert.equal(manyBrokenRes.sanitized, true);
+
+  // Sub-256KB file with a valid preset carrying 60,000 malformed islands stays bounded.
+  const manyIslandsJson =
+    '{"version":1,"presets":[{"id":"many-isl","name":"Many","categories":["barStyling"],"scopeMode":"all","data":{"global":{},"main":{"style":{}},"islands":['
+    + Array(60000).fill("{}").join(",")
+    + "]}}]}";
+  assert.ok(manyIslandsJson.length < PresetStore.MAX_PRESETS_FILE_CHARS);
+  const manyIslandsRes = PresetStore.parseLibraryResult(manyIslandsJson, ConfigStore);
+  assert.equal(manyIslandsRes.ok, true);
+  assert.equal(manyIslandsRes.library.presets.length, 1);
+  assert.deepEqual(manyIslandsRes.library.presets[0].data.islands, []);
+  assert.equal(manyIslandsRes.sanitized, true);
+
+  const elapsedMs = Date.now() - t0;
+  assert.ok(elapsedMs < 1000, `Expected bounded parse in < 1000ms, took ${elapsedMs}ms`);
+});

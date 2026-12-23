@@ -12,6 +12,17 @@ Item {
   height: 480
 
   property var library: PresetStore.emptyLibrary()
+  property var fakeMapProbeModel: [{ fakeListObj: { length: 1000000000 }, realList: ["a", "b"] }]
+
+  Repeater {
+    id: probeRep
+    model: root.fakeMapProbeModel
+    delegate: Item {
+      required property var modelData
+      readonly property var fakeObj: modelData.fakeListObj
+      readonly property var realSeq: modelData.realList
+    }
+  }
 
   Repeater {
     id: presetRep
@@ -108,6 +119,17 @@ Item {
     expect(partialApply.ok === true, "partial applyPreset failed")
     expect(partialApply.cfg.mainStyle.backgroundColor === "#4C1D24", "expected Side Pill color applied to Main")
     expect(partialApply.cfg.desktopAppsEnabled === false, "expected appGrid untouched on styling-only load")
+
+    // Verify Qt 6 V4Sequence is treated as a list while QVariantMap/V4ReferenceObject
+    // with a numeric `length` property is NEVER expanded as a list.
+    const probeItem = probeRep.itemAt(0)
+    expect(probeItem !== null, "expected probe item")
+    expect(PresetStore.isArrayLike(probeItem.realSeq) === true, "expected Qt V4Sequence to be list-like")
+    expect(PresetStore.toArray(probeItem.realSeq).length === 2, "expected Qt V4Sequence to convert to 2 items")
+    expect(PresetStore.isArrayLike(probeItem.fakeObj) === false, "expected Qt QVariantMap with huge length NOT to be list-like")
+    expect(PresetStore.toArray(probeItem.fakeObj).length === 0, "expected toArray on QVariantMap with huge length to return []")
+    const plainFake = PresetStore.toPlain(probeItem.fakeObj)
+    expect(!Array.isArray(plainFake) && plainFake.length === 1000000000, "expected toPlain to keep QVariantMap as plain object")
 
     console.log("PASS: test-presets.qml")
     Qt.quit()
