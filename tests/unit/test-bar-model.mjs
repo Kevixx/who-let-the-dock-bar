@@ -84,3 +84,18 @@ test("hasNullWidgetComponents detects Omarchy createObject null-component snapsh
     "omarchy.tray": { component: null, metadata: {} }
   }), false);
 });
+
+test("pluginBarApiCacheKey isolates facades per display, island, and plugin", () => {
+  const dp1Main = BarModel.pluginBarApiCacheKey("DP-1", "main", "io.github.aryan-techie.todoist");
+  const edp2Main = BarModel.pluginBarApiCacheKey("eDP-2", "main", "io.github.aryan-techie.todoist");
+  const dp1Isl2 = BarModel.pluginBarApiCacheKey("DP-1", "island-2", "io.github.aryan-techie.todoist");
+  const dp1Other = BarModel.pluginBarApiCacheKey("DP-1", "main", "ssupt.bluetooth-audio");
+
+  assert.equal(dp1Main, "DP-1::main::io.github.aryan-techie.todoist");
+  assert.equal(edp2Main, "eDP-2::main::io.github.aryan-techie.todoist");
+  assert.notEqual(dp1Main, edp2Main);
+  assert.notEqual(dp1Main, dp1Isl2);
+  assert.notEqual(dp1Main, dp1Other);
+  assert.equal(BarModel.pluginBarApiCacheKey("", "", "custom.widget"), "::main::custom.widget");
+  assert.equal(BarModel.pluginBarApiCacheKey("DP-1", "main", ""), "");
+});

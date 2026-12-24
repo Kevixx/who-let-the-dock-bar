@@ -490,27 +490,39 @@ Item {
     root.unmarkPluginObject(pluginId, target, "clickTarget")
   }
 
+  function syncPluginBarApisForPlugin(pluginId) {
+    var key = String(pluginId || "")
+    if (!key) return
+    var layoutSnapshot = JSON.stringify(root.layoutConfig || {})
+    for (var cacheKey in pluginBarApis) {
+      var api = pluginBarApis[cacheKey]
+      if (api && api.pluginId === key) {
+        root.syncPluginBarApiObjects(api, layoutSnapshot)
+      }
+    }
+  }
+
   // A plugin may read api.activePopout right after asking for its popout, so
-  // its own api is brought up to date inline; everyone else waits for the
+  // its own apis are brought up to date inline; everyone else waits for the
   // coalesced resync.
   function requestPluginPopout(pluginId, owner) {
     if (!root.markPluginObject(pluginId, owner, "popout")) return
     root.requestPopout(owner)
-    root.syncPluginBarApiObjects(pluginBarApis[String(pluginId || "")])
+    root.syncPluginBarApisForPlugin(pluginId)
   }
 
   function releasePluginPopout(pluginId, owner) {
     if (!root.pluginOwnsBarObject(pluginId, owner)) return
     root.releasePopout(owner)
     root.unmarkPluginObject(pluginId, owner, "popout")
-    root.syncPluginBarApiObjects(pluginBarApis[String(pluginId || "")])
+    root.syncPluginBarApisForPlugin(pluginId)
   }
 
-  function pluginBarApiFor(pluginId, moduleName, registered, barCtx, islandId) {
+  function pluginBarApiFor(pluginId, moduleName, registered, barCtx, islandId, screenName) {
     var key = String(pluginId || "")
     if (!key) return null
-    var scopeId = String(islandId || "main")
-    var cacheKey = scopeId + "::" + key
+    var cacheKey = BarModel.pluginBarApiCacheKey(screenName, islandId, key)
+    if (!cacheKey) return null
 
     var pluginShell = null
     if (root.canonicalWidgetId(moduleName) === ConfigStore.PLUGIN_ID && root.shell) {
@@ -3453,6 +3465,7 @@ Item {
     id: barWindow
 
     property string islandId: "main"
+    readonly property string panelScreenName: screen && screen.name ? String(screen.name) : ""
     readonly property bool isMainIsland: islandId === "main"
     readonly property var islandCfg: ConfigStore.resolveIslandConfig(root.dockBarConfig, islandId, root.configuredPosition)
     readonly property string islandConfiguredPosition: String(islandCfg.position || root.configuredPosition)
@@ -5755,7 +5768,9 @@ Item {
     implicitHeight: panelVertical ? length : (dragged ? dragged.widgetHeight : 0)
     Layout.preferredWidth: implicitWidth
     Layout.preferredHeight: implicitHeight
-    Layout.alignment: Qt.AlignLeft | Qt.AlignTop
+    Layout.alignment: panelVertical
+      ? (Qt.AlignHCenter | Qt.AlignTop)
+      : (Qt.AlignLeft | Qt.AlignVCenter)
 
     Component.onCompleted: root.registerDragSpacer(spacer)
     Component.onDestruction: root.unregisterDragSpacer(spacer)
@@ -6030,6 +6045,7 @@ Item {
     property bool inTraySection: false
     // Whether a fullscreen window covers this widget's bar surface.
     readonly property var hostWindow: owner && owner.window ? owner.window : (pool ? pool.window : null)
+    readonly property string hostScreenName: hostWindow ? hostWindow.panelScreenName : ""
     readonly property string hostIslandId: hostWindow ? hostWindow.islandId : "main"
     readonly property var barCtx: hostWindow ? hostWindow.barContext : root
     readonly property bool hostVertical: hostWindow ? hostWindow.islandVertical : root.vertical
@@ -6044,7 +6060,7 @@ Item {
     readonly property var registryMetadata: root.barWidgetRegistry.metadataFor(root.canonicalWidgetId(moduleName))
     readonly property bool firstParty: registryMetadata && registryMetadata.firstParty === true
     readonly property string pluginApiId: registered ? root.canonicalWidgetId(moduleName) : "bar-entry:" + moduleName
-    readonly property string pluginApiCacheKey: hostIslandId + "::" + pluginApiId
+    readonly property string pluginApiCacheKey: BarModel.pluginBarApiCacheKey(hostScreenName, hostIslandId, pluginApiId)
     // Re-evaluate when the registry mutates (Component reference changes,
     // plugin enabled/disabled, etc.). Reading the `widgets` property creates
     // the binding dependency — the wrapped function call alone wouldn't.
@@ -6165,6 +6181,10 @@ Item {
       Qt.callLater(injectProps)
     }
     onHostWindowChanged: injectProps()
+    onHostScreenNameChanged: {
+      injectProps()
+      Qt.callLater(root.prunePluginBarApis)
+    }
     onHostTextWeightChanged: Qt.callLater(syncWidgetTextStyle)
     onHostTextShadowAlphaChanged: Qt.callLater(syncWidgetTextStyle)
     onHostTextShadowColorChanged: Qt.callLater(syncWidgetTextStyle)
@@ -6273,7 +6293,7 @@ Item {
       if ("inTraySection" in target) target.inTraySection = inTraySection
       var useCompactVerticalProxy = root.canonicalWidgetId(moduleName) === "omarchy.workspaces"
       if ("bar" in target) target.bar = (firstParty && !useCompactVerticalProxy)
-        ? barCtx : root.pluginBarApiFor(pluginApiId, moduleName, registered, barCtx, hostIslandId)
+        ? barCtx : root.pluginBarApiFor(pluginApiId, moduleName, registered, barCtx, hostIslandId, hostScreenName)
       if ("moduleName" in target) target.moduleName = moduleName
       if ("settings" in target) target.settings = moduleSettings
       if ("underFullscreen" in target && ((registered && firstParty) || target.acceptsUnderFullscreen === true))
@@ -6407,7 +6427,9 @@ Item {
     implicitHeight: panelVertical ? alongLength : widgetHeight
     Layout.preferredWidth: implicitWidth
     Layout.preferredHeight: implicitHeight
-    Layout.alignment: Qt.AlignLeft | Qt.AlignTop
+    Layout.alignment: panelVertical
+      ? (Qt.AlignHCenter | Qt.AlignTop)
+      : (Qt.AlignLeft | Qt.AlignVCenter)
     z: modulePointer.dragging ? 100 : 0
 
     Component.onCompleted: {

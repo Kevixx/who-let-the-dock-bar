@@ -1,5 +1,7 @@
 import QtQuick
+import QtQuick.Layouts
 import QtQuick.Shapes
+import "../../lib/BarModel.js" as BarModel
 import "../../lib/ConfigStore.js" as ConfigStore
 
 // Offscreen QML behavioral regression test verifying multi-island rendering:
@@ -87,6 +89,33 @@ Item {
           path: isl2Surface.silhouette
         }
       }
+    }
+  }
+
+  // Cross-axis centering check inside a horizontal ModuleList GridLayout:
+  // a shorter custom widget sits vertically centered against taller siblings.
+  GridLayout {
+    id: alignProbe
+    flow: GridLayout.LeftToRight
+    rowSpacing: 0
+    columnSpacing: 0
+
+    Item {
+      id: tallSlot
+      implicitWidth: 28
+      implicitHeight: 46
+      Layout.preferredWidth: implicitWidth
+      Layout.preferredHeight: implicitHeight
+      Layout.alignment: Qt.AlignLeft | Qt.AlignVCenter
+    }
+
+    Item {
+      id: shortSlot
+      implicitWidth: 28
+      implicitHeight: 28
+      Layout.preferredWidth: implicitWidth
+      Layout.preferredHeight: implicitHeight
+      Layout.alignment: Qt.AlignLeft | Qt.AlignVCenter
     }
   }
 
@@ -180,6 +209,25 @@ Item {
     harness.cfg = ConfigStore.deleteIsland(harness.cfg, "island-2")
     if (harness.mainSections.right.length !== 2) {
       fail("expected audio+battery back in Main right section after delete, got " + JSON.stringify(harness.mainSections.right))
+      return
+    }
+
+    // 5. Verify per-display PluginBarApi cache keys never collide across monitors
+    //    with different resolutions/thicknesses, and shorter slots center cleanly.
+    var keyA = BarModel.pluginBarApiCacheKey("DP-1", "main", "ssupt.bluetooth-audio")
+    var keyB = BarModel.pluginBarApiCacheKey("eDP-2", "main", "ssupt.bluetooth-audio")
+    if (keyA === keyB) {
+      fail("expected distinct PluginBarApi cache keys across monitors, got " + keyA)
+      return
+    }
+    var thickA = ConfigStore.resolveThicknessPx(harness.mainResolved, 2560, 1440, 18)
+    var thickB = ConfigStore.resolveThicknessPx(harness.mainResolved, 1366, 768, 18)
+    if (thickA <= thickB) {
+      fail("expected distinct per-monitor bar thicknesses, got " + thickA + " vs " + thickB)
+      return
+    }
+    if (Math.abs((shortSlot.y + shortSlot.height / 2) - (tallSlot.y + tallSlot.height / 2)) > 1) {
+      fail("expected shorter slot vertically centered (short y=" + shortSlot.y + " h=" + shortSlot.height + ", tall h=" + tallSlot.height + ")")
       return
     }
 
