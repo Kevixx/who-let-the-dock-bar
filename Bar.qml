@@ -1591,6 +1591,8 @@ Item {
   readonly property bool searchEnabled: dockBarConfig.searchEnabled === true
   readonly property string searchSection: String(dockBarConfig.searchSection || "centerEnd")
   readonly property string searchIslandId: String(dockBarConfig.searchIslandId || "main")
+  readonly property bool searchFilesEnabled: dockBarConfig.searchFilesEnabled !== false
+  readonly property bool searchFilesShowHidden: dockBarConfig.searchFilesShowHidden === true
   readonly property bool centeredFixedMode: String(mainIslandCfg.lengthMode || "auto") !== "auto"
   readonly property string barAlignment: String(mainIslandCfg.barAlignment || "center")
   readonly property string cornerTopLeft: ConfigStore.normalizeCornerMode(mainIslandCfg.cornerTopLeft, mainIslandCfg.unroundedCornerStyle, "in")

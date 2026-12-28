@@ -6096,6 +6096,21 @@ Item {
               onValueEdited: function(v) { root.patchConfig({ desktopAppsSearchTopOffsetPercent: v }) }
             }
 
+            ToggleRow {
+              label: strings.t("searchFilesEnabled")
+              hint: strings.t("searchFilesEnabledHint")
+              checked: root.cfg.searchFilesEnabled
+              onToggled: root.patchConfig({ searchFilesEnabled: !root.cfg.searchFilesEnabled })
+            }
+
+            ToggleRow {
+              visible: root.cfg.searchFilesEnabled
+              label: strings.t("searchFilesShowHidden")
+              hint: strings.t("searchFilesShowHiddenHint")
+              checked: root.cfg.searchFilesShowHidden
+              onToggled: root.patchConfig({ searchFilesShowHidden: !root.cfg.searchFilesShowHidden })
+            }
+
             BorderSurface {
               visible: root.cfg.searchEnabled || root.cfg.desktopAppsSearchEnabled
               Layout.fillWidth: true

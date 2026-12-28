@@ -1399,13 +1399,19 @@ test("search bar config defaults, normalization, island assignment & deletion fa
   assert.equal(base.searchEnabled, false);
   assert.equal(base.searchSection, "centerEnd");
   assert.equal(base.searchIslandId, "main");
+  assert.equal(base.searchFilesEnabled, true);
+  assert.equal(base.searchFilesShowHidden, false);
 
   const normalized = ConfigStore.normalize({
     searchEnabled: true,
-    searchSection: "left"
+    searchSection: "left",
+    searchFilesEnabled: false,
+    searchFilesShowHidden: true
   });
   assert.equal(normalized.searchEnabled, true);
   assert.equal(normalized.searchSection, "left");
+  assert.equal(normalized.searchFilesEnabled, false);
+  assert.equal(normalized.searchFilesShowHidden, true);
 
   // Invalid section falls back safely.
   const invalid = ConfigStore.normalize({ searchSection: "bogus" });

@@ -45,6 +45,7 @@ io.github.kevixx.who-let-the-dock-bar/
 │   ├── ConfigStore.js         # Config schema, normalization, migrations & pill geometry math
 │   ├── DesktopGridLogic.js    # Wallpaper app grid ordering, compact reorder, pagination & geometry
 │   ├── DockLogic.js           # Pin ordering, running app merge, scroll & drop calculations
+│   ├── FileSearch.js          # Safe local file/folder path browse, fd/find runner & ranking
 │   ├── OmarchySettingsSearch.js # Dynamic Omarchy menu JSONC parser, i18n merger & safe route search
 │   ├── PresetStore.js         # Selective studio & bar/island preset capture, apply & library storage
 │   ├── SearchEngine.js        # Safe math evaluator, default browser search, URL & terminal ranking

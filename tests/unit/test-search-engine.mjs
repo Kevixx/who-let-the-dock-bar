@@ -99,19 +99,30 @@ test("default browser profile detection, Chromium Preferences parsing, and OpenS
 test("detectDirectUrl rejects unsafe schemes and buildResults ranks math, URLs, apps, and default browser search", () => {
   assert.deepEqual(SearchEngine.detectDirectUrl("github.com/omacom"), {
     url: "https://github.com/omacom",
-    display: "github.com/omacom"
+    display: "github.com/omacom",
+    explicitScheme: false
   });
   assert.deepEqual(SearchEngine.detectDirectUrl("localhost:3000/api"), {
     url: "http://localhost:3000/api",
-    display: "localhost:3000/api"
+    display: "localhost:3000/api",
+    explicitScheme: false
   });
   assert.deepEqual(SearchEngine.detectDirectUrl("https://omarchy.org"), {
     url: "https://omarchy.org",
-    display: "omarchy.org"
+    display: "omarchy.org",
+    explicitScheme: true
   });
   assert.equal(SearchEngine.detectDirectUrl("javascript:alert(1)"), null);
   assert.equal(SearchEngine.detectDirectUrl("file:///etc/passwd"), null);
   assert.equal(SearchEngine.detectDirectUrl("hello world"), null);
+  // Common local file extensions are NOT misclassified as bare https:// URLs.
+  assert.equal(SearchEngine.detectDirectUrl("config.json"), null);
+  assert.equal(SearchEngine.detectDirectUrl("bindings.lua"), null);
+  assert.equal(SearchEngine.detectDirectUrl("photo.png"), null);
+  assert.equal(SearchEngine.detectDirectUrl("report.pdf"), null);
+  assert.equal(SearchEngine.detectDirectUrl("Bar.qml"), null);
+  // Explicit https:// still works even with file-like endings.
+  assert.equal(SearchEngine.detectDirectUrl("https://example.com/config.json").url, "https://example.com/config.json");
 
   const braveGoogle = SearchEngine.resolveBrowserSearch("brave-browser.desktop", {
     name: "Google",
@@ -190,4 +201,83 @@ test("extractTypeToSearchText accepts printable search characters and ignores mo
   assert.equal(SearchEngine.extractTypeToSearchText("\r", false), "");
   assert.equal(SearchEngine.extractTypeToSearchText("\x1b", false), "");
   assert.equal(SearchEngine.extractTypeToSearchText("\x7f", false), "");
+});
+
+test("buildResults integrates local files & folders inline, prioritizes exact local filenames over bare inferred URLs, and isolates path/explicit modes", () => {
+  const braveGoogle = SearchEngine.resolveBrowserSearch("brave-browser.desktop", {
+    name: "Google",
+    urlTemplate: "{google:baseURL}search?q={searchTerms}"
+  });
+  const sampleApps = [
+    { id: "folio", name: "Files", comment: "File Manager", score: 8600, entry: { id: "folio" } },
+    { id: "brave-browser", name: "Brave", comment: "Web Browser", score: 9000, entry: { id: "brave-browser" } }
+  ];
+  const sampleFiles = [
+    {
+      kind: "folder",
+      isDir: true,
+      path: "/home/u/Downloads",
+      parentPath: "/home/u",
+      title: "Downloads",
+      subtitle: "~",
+      displayPath: "~/Downloads",
+      browseQuery: "~/Downloads/",
+      icon: "󰉍",
+      exactName: true,
+      score: 9880
+    },
+    {
+      kind: "file",
+      isDir: false,
+      path: "/home/u/Documents/README.md",
+      parentPath: "/home/u/Documents",
+      title: "README.md",
+      subtitle: "~/Documents",
+      displayPath: "~/Documents/README.md",
+      browseQuery: "",
+      icon: "󰈙",
+      exactName: true,
+      score: 9700
+    }
+  ];
+
+  // Inline mode merges files & folders with apps by relevance score.
+  const inlineRes = SearchEngine.buildResults("Downloads", [sampleApps[0]], {
+    browserSearch: braveGoogle,
+    fileMatches: [sampleFiles[0]],
+    fileQueryMode: "inline"
+  });
+  assert.equal(inlineRes[0].kind, "folder");
+  assert.equal(inlineRes[0].title, "Downloads");
+  assert.equal(inlineRes[1].kind, "app");
+  assert.equal(inlineRes[2].kind, "web");
+  assert.equal(inlineRes[3].kind, "terminal");
+
+  // Exact local file match (`README.md`) beats bare inferred URL (`https://README.md`).
+  const mdRes = SearchEngine.buildResults("README.md", [], {
+    browserSearch: braveGoogle,
+    fileMatches: [sampleFiles[1]],
+    fileQueryMode: "inline"
+  });
+  assert.equal(mdRes[0].kind, "file");
+  assert.equal(mdRes[0].title, "README.md");
+  assert.equal(mdRes[1].kind, "url");
+
+  // Path browse & explicit `~ query` return focused file/folder results without app/web noise.
+  const pathRes = SearchEngine.buildResults("~/Downloads/", sampleApps, {
+    browserSearch: braveGoogle,
+    fileMatches: sampleFiles,
+    fileQueryMode: "path"
+  });
+  assert.equal(pathRes.length, 2);
+  assert.equal(pathRes[0].kind, "folder");
+  assert.equal(pathRes[1].kind, "file");
+
+  const expRes = SearchEngine.buildResults("~ readme", sampleApps, {
+    browserSearch: braveGoogle,
+    fileMatches: [sampleFiles[1]],
+    fileQueryMode: "explicit"
+  });
+  assert.equal(expRes.length, 1);
+  assert.equal(expRes[0].kind, "file");
 });
