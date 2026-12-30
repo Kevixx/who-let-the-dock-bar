@@ -281,9 +281,10 @@ Item {
     })
   }
 
-  function openLocalPath(absPath) {
+  function openLocalPath(absPath, scopeParsed) {
     const target = String(absPath || "")
     if (!FileSearch.isSafeOpenPath(target)) return
+    if (scopeParsed && !FileSearch.isPathAllowedForOpen(target, scopeParsed)) return
     Util.execArgv(["xdg-open", target])
   }
 
@@ -463,10 +464,11 @@ Item {
       return
     }
     if (item.kind === "file" || item.kind === "folder") {
+      const scopeParsed = root.currentFileQueryParsed()
       if (root.bar && typeof root.bar.clearGridSearchQuery === "function") root.bar.clearGridSearchQuery()
       root.appLaunched()
       root.close()
-      root.openLocalPath(item.path)
+      root.openLocalPath(item.path, scopeParsed)
       return
     }
     if (item.kind === "app") {
@@ -513,10 +515,11 @@ Item {
       return true
     }
     if (item.kind === "file" && item.parentPath) {
+      const scopeParsed = root.currentFileQueryParsed()
       if (root.bar && typeof root.bar.clearGridSearchQuery === "function") root.bar.clearGridSearchQuery()
       root.appLaunched()
       root.close()
-      root.openLocalPath(item.parentPath)
+      root.openLocalPath(item.parentPath, scopeParsed)
       return true
     }
     return false
